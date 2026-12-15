@@ -15,6 +15,7 @@ import os
 import shutil
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -71,6 +72,13 @@ ENDPOINTS = [
 QUERY = '[out:json][timeout:600];area["ISO3166-1"="JP"][admin_level=2]->.jp;nwr["amenity"="post_box"](area.jp);out center tags;'
 
 
+def _ipv4_only():
+    # GitHub の実行環境では IPv6 で「Network is unreachable」になることがあるので IPv4 だけを使う
+    import socket
+    orig = socket.getaddrinfo
+    socket.getaddrinfo = lambda host, port, family=0, *a, **k: orig(host, port, socket.AF_INET, *a, **k)
+
+
 def fetch_overpass():
     """日本全国の郵便ポストを Overpass API から取る（1日1回だけ）。混んでいれば次の窓口を試す"""
     body = urllib.parse.urlencode({'data': QUERY}).encode()
@@ -80,11 +88,18 @@ def fetch_overpass():
             try:
                 req = urllib.request.Request(url, data=body, headers={'User-Agent': 'maniau-post-data/1.0 (daily postbox extract)'})
                 with urllib.request.urlopen(req, timeout=900) as r:
-                    data = json.load(r)
+                    raw = r.read()
+                try:
+                    data = json.loads(raw)
+                except ValueError:
+                    raise RuntimeError(f'JSON ではない応答: {raw[:300]!r}')
                 if data.get('remark') and 'error' in data['remark'].lower():
                     raise RuntimeError(data['remark'])
                 print(f'{url}: {len(data.get("elements", []))} 件', file=sys.stderr)
                 return data
+            except urllib.error.HTTPError as e:  # 次の窓口へ
+                last = e
+                print(f'{url}: HTTP {e.code} {e.read()[:300]!r}', file=sys.stderr)
             except Exception as e:  # 次の窓口へ
                 last = e
                 print(f'{url}: {e}', file=sys.stderr)
@@ -143,6 +158,7 @@ def build(boxes, out, osm_time=''):
 
 if __name__ == '__main__':
     if sys.argv[1] == '--fetch':
+        _ipv4_only()
         data = fetch_overpass()
         if len(data.get('elements', [])) < 1000:  # 取得の失敗で全国のデータを消さないように
             raise SystemExit(f'件数が少なすぎます（{len(data.get("elements", []))} 件）。公開しません')
