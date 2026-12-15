@@ -2,6 +2,7 @@ import { parseCollectionTimes, nextCollection, weeklySummary, isHoliday, fmt, bu
 import { cellsFor, loadCells } from './data.js';
 import { settings, overrides, custom, hidden } from './store.js';
 import { reverseAddress, searchAddress } from './geocode.js';
+import { photos, shrink, gpsOf } from './photos.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,6 +20,8 @@ const st = {
   loading: null,
   mode: null,       // 'add'（ポストの追加）または 'move'（自分のポストの位置直し）
   moveId: null,
+  photoIds: new Set(), // 写真が付いているポスト
+  pendingPhoto: null, // 場所が決まっていない写真
 };
 
 // ---------- 地図 ----------
@@ -125,14 +128,15 @@ const val = (v) => v ? esc(v) : '<span class="muted">未登録</span>';
 const telHref = (s) => 'tel:' + String(s).replace(/[^\d+]/g, '');
 
 function whenText(r, now) {
-  if (r.status === 'unknown') return '集荷時刻が未登録 <span class="tag">タップして登録</span>';
+  if (r.status === 'unknown') return '集荷時刻が未登録 <span class="tag">タップして登録</span>' + (st.photoIds.has(r.box.id) ? '<span class="tag">写真あり</span>' : '');
   if (!r.next) return '集荷の予定が見つかりません';
   const lead = r.status === 'later' ? '今日はもう間に合いません → ' : '';
   const tail = r.status === 'later' ? '' : r.status === 'tight' ? `（余裕 ${Math.max(0, r.margin)}分・急いで）` : `（余裕 ${r.margin}分）`;
   return `${lead}<b>${dayLabel(r.next.at, now)} ${hm(r.next.at)}</b> の集荷${r.status === 'later' ? '' : 'に間に合う'}${tail}`
     + (r.next.uncertain ? '<span class="tag warn">祝日は推測</span>' : '')
     + (r.edited ? '<span class="tag">自分で修正</span>' : '')
-    + (r.box.mine ? '<span class="tag">自分で追加</span>' : '');
+    + (r.box.mine ? '<span class="tag">自分で追加</span>' : '')
+    + (st.photoIds.has(r.box.id) ? '<span class="tag">写真あり</span>' : '');
 }
 
 // ---------- 描画 ----------
@@ -271,6 +275,7 @@ function showDetail(r) {
       <h2>${esc(title(b))}</h2>
       <div class="muted">${esc(b.tags.operator || '')}${b.tags['post_box:apertures'] ? `・投函口 ${esc(b.tags['post_box:apertures'])}つ` : ''}</div>
       ${big}
+      <div id="photo-slot" class="photo-slot"></div>
       <dl class="info">
         <dt>ポスト番号</dt><dd>${val(info.ref)}</dd>
         <dt>ポスト所在地</dt><dd id="addr">${info.addr ? esc(info.addr) : '<span class="muted">調べています…</span>'}</dd>
@@ -288,6 +293,7 @@ function showDetail(r) {
       <div class="actions">
         <a class="btn primary" href="https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=walking" target="_blank" rel="noopener">徒歩ルート</a>
         <button class="btn" id="btn-edit">情報を直す</button>
+        <button class="btn" id="btn-photo">${st.photoIds.has(b.id) ? '写真を撮り直す' : '写真を追加'}</button>
         ${r.box.mine ? '<button class="btn" id="btn-move">地図で位置を直す</button>' : ''}
         <button class="btn" id="btn-gone">${r.box.mine ? '削除する' : 'このポストはもうない'}</button>
       </div>
@@ -301,8 +307,10 @@ function showDetail(r) {
   $('#btn-edit').onclick = () => editForm(r);
   const mv = $('#btn-move');
   if (mv) mv.onclick = () => { $('#detail').close(); map.setView([b.lat, b.lon], Math.max(map.getZoom(), 17)); setMode('move', b.id); };
+  $('#btn-photo').onclick = () => pickPhoto({ attach: b.id });
+  fillPhoto(b.id, '#photo-slot', true);
   $('#btn-gone').onclick = () => {
-    if (r.box.mine) custom.remove(b.id); else hidden.toggle(b.id);
+    if (r.box.mine) { custom.remove(b.id); removePhoto(b.id); } else hidden.toggle(b.id);
     $('#detail').close();
     render();
   };
@@ -346,6 +354,7 @@ function editForm(r, onSave) {
   const area = $('#edit-area');
   area.innerHTML = `
     <form class="form plate" id="edit-form">
+      <div id="form-photo" class="photo-slot"></div>
       <p class="muted">ポストの表示板と同じ並びです。見ながら入力してください。</p>
       <fieldset>
         <legend>取集時刻</legend>
@@ -372,6 +381,7 @@ function editForm(r, onSave) {
       </div>
     </form>`;
   const form = $('#edit-form');
+  fillPhoto(r.box.id, '#form-photo', false);
   if (!onSave) form.scrollIntoView({ block: 'start' });
   form.onsubmit = (e) => {
     e.preventDefault();
@@ -427,15 +437,96 @@ function afterChange(id) {
   if (i >= 0) showDetail(st.rows[i]); else $('#detail').close();
 }
 
+// ---------- 写真 ----------
+let photoTarget = null;
+const urls = new Map();
+function pickPhoto(target) {
+  photoTarget = target;
+  const inp = $('#photo-input');
+  inp.value = '';
+  inp.click();
+}
+
+/** 写真を表示する。detail=true なら撮り直し・削除の操作も出す */
+async function fillPhoto(id, sel, detail) {
+  const slot = document.querySelector(sel);
+  if (!slot || !st.photoIds.has(id)) return;
+  const blob = await photos.get(id);
+  if (!blob || !document.contains(slot)) return;
+  if (urls.has(id)) URL.revokeObjectURL(urls.get(id));
+  const url = URL.createObjectURL(blob);
+  urls.set(id, url);
+  slot.innerHTML = `<button type="button" class="photo-btn" aria-label="写真を大きく見る"><img src="${url}" alt="ポストの写真"></button>
+    <div class="photo-cap muted">タップで拡大${detail ? '　<button type="button" class="link" id="btn-photo-del">写真を削除</button>' : ''}</div>`;
+  slot.querySelector('.photo-btn').onclick = () => openViewer(url);
+  const del = slot.querySelector('#btn-photo-del');
+  if (del) del.onclick = async () => { await removePhoto(id); slot.innerHTML = ''; render(); const bt = $('#btn-photo'); if (bt) bt.textContent = '写真を追加'; };
+}
+
+async function removePhoto(id) {
+  await photos.remove(id);
+  st.photoIds.delete(id);
+}
+
+function openViewer(url) {
+  const img = $('#viewer-img');
+  img.src = url;
+  img.classList.remove('zoom');
+  $('#btn-zoom').textContent = '拡大';
+  $('#viewer').showModal();
+}
+$('#btn-zoom').onclick = () => {
+  const z = $('#viewer-img').classList.toggle('zoom');
+  $('#btn-zoom').textContent = z ? '全体を表示' : '拡大';
+};
+
+$('#photo-input').onchange = async (e) => {
+  const file = e.target.files?.[0];
+  const target = photoTarget;
+  photoTarget = null;
+  if (!file || !target) return;
+  setStatus('写真を保存しています…');
+  let blob, gps;
+  try {
+    [gps, blob] = await Promise.all([gpsOf(file), shrink(file)]);
+  } catch { setStatus('写真を読み込めませんでした。', true); return; }
+  if (target.attach) {
+    try { await photos.put(target.attach, blob); } catch { setStatus('写真を保存できませんでした。端末の空き容量を確認してください。', true); return; }
+    st.photoIds.add(target.attach);
+    setStatus('写真を保存しました。');
+    afterChange(target.attach);
+    return;
+  }
+  // 写真だけでポストを登録：場所は「写真の位置情報」→「現在地」→「地図をタップ」の順
+  const pos = gps || st.me;
+  if (pos) { await addPhotoBox(blob, pos.lat, pos.lon, gps ? '写真の位置情報' : '今いる場所'); return; }
+  st.pendingPhoto = blob;
+  setMode('photo');
+  setStatus('');
+};
+
+async function addPhotoBox(blob, lat, lon, where) {
+  const id = `c${Date.now()}`;
+  try { await photos.put(id, blob); } catch { setStatus('写真を保存できませんでした。端末の空き容量を確認してください。', true); return; }
+  st.photoIds.add(id);
+  custom.add({ id, lat, lon, tags: {} });
+  setStatus(`写真でポストを登録しました（場所：${where}）。集荷時刻などは、あとで写真を見ながら入力できます。`);
+  showOnMap(lat, lon);
+  const i = st.rows.findIndex(x => x.box.id === id);
+  if (i >= 0) showDetail(st.rows[i]);
+}
+
 // ---------- ポストの追加と位置直し ----------
 function setMode(mode, moveId = null) {
   st.mode = mode;
   st.moveId = moveId;
   $('#add-hint').hidden = !mode;
-  $('#add-hint-text').textContent = mode === 'move' ? '新しい位置を地図でタップ' : 'ポストの場所を地図でタップ';
+  $('#add-hint-text').textContent = mode === 'move' ? '新しい位置を地図でタップ' : mode === 'photo' ? '写真のポストの場所を地図でタップ' : 'ポストの場所を地図でタップ';
   $('#btn-add-here').hidden = !st.me;
   $('#btn-add-here').textContent = mode === 'move' ? '今いる場所に移す' : '今いる場所に追加';
   $('#btn-add-addr').hidden = mode !== 'add';
+  $('#btn-add-photo').hidden = mode !== 'add';
+  if (mode !== 'photo') st.pendingPhoto = null;
   map.getContainer().style.cursor = mode ? 'crosshair' : '';
 }
 const setAddMode = (on) => setMode(on ? 'add' : null);
@@ -443,10 +534,18 @@ const setAddMode = (on) => setMode(on ? 'add' : null);
 map.on('click', (e) => {
   if (st.mode === 'add') startAdd(e.latlng.lat, e.latlng.lng);
   else if (st.mode === 'move') moveCustom(st.moveId, e.latlng.lat, e.latlng.lng);
+  else if (st.mode === 'photo') placePendingPhoto(e.latlng.lat, e.latlng.lng, '地図で指定');
 });
+function placePendingPhoto(lat, lon, where) {
+  const blob = st.pendingPhoto;
+  setMode(null);
+  if (blob) addPhotoBox(blob, lat, lon, where);
+}
+$('#btn-add-photo').onclick = () => { setMode(null); pickPhoto({ add: true }); };
 $('#btn-add-here').onclick = () => {
   if (!st.me) { setStatus('現在地がわかりません。地図でポストの場所をタップしてください。', true); return; }
   if (st.mode === 'move') moveCustom(st.moveId, st.me.lat, st.me.lon);
+  else if (st.mode === 'photo') placePendingPhoto(st.me.lat, st.me.lon, '今いる場所');
   else startAdd(st.me.lat, st.me.lon);
 };
 $('#btn-add-addr').onclick = () => startAdd(null, null);
@@ -528,6 +627,7 @@ setInterval(tick, 30000);
 // ---------- 起動 ----------
 setOrigin({ lat: startView.lat, lon: startView.lon }, false);
 $('#clock').textContent = hm(new Date());
+photos.ids().then(ids => { st.photoIds = ids; render(); });
 load();
 locate();
 

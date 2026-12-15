@@ -29,7 +29,7 @@
     </div>
     <div id="add-hint" class="add-hint" hidden>
       <span id="add-hint-text">ポストの場所を地図でタップ</span>
-      <span class="add-btns"><button id="btn-add-here" class="pill strong">今いる場所に追加</button><button id="btn-add-addr" class="pill">所在地で追加</button><button id="btn-add-cancel" class="pill">やめる</button></span>
+      <span class="add-btns"><button id="btn-add-photo" class="pill strong">写真で追加</button><button id="btn-add-here" class="pill">今いる場所に追加</button><button id="btn-add-addr" class="pill">所在地で追加</button><button id="btn-add-cancel" class="pill">やめる</button></span>
     </div>
   </section>
 
@@ -62,6 +62,12 @@
   <div id="detail-body"></div>
 </dialog>
 
+<input type="file" id="photo-input" accept="image/*" capture="environment" hidden>
+<dialog id="viewer" class="viewer">
+  <div class="viewer-bar"><button id="btn-zoom" class="pill">拡大</button><form method="dialog"><button class="pill">閉じる</button></form></div>
+  <div class="viewer-img"><img id="viewer-img" alt="ポストの写真"></div>
+</dialog>
+
 <dialog id="about" class="sheet">
   <form method="dialog" class="sheet-close"><button aria-label="閉じる">×</button></form>
   <h2>このアプリについて</h2>
@@ -73,7 +79,7 @@
     <li>祝日の時刻が登録されていないポストは「日曜・休日」と同じとみなし、「推測」と表示します。</li>
     <li>日本郵便株式会社とは関係のない個人のアプリです。</li>
   </ul>
-  <p class="muted">位置情報はこの端末の中でだけ使い、外に送るのは地図の範囲（ポストを探す範囲）だけです。</p>
+  <p class="muted">位置情報と写真はこの端末の中でだけ使い、外には送りません。外に送るのは、ポストを探す地図の範囲と、住所を調べるときの位置・所在地だけです。</p>
 </dialog>
 
 <script src="vendor/leaflet.js"></script>
