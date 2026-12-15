@@ -1,0 +1,363 @@
+import { parseCollectionTimes, nextCollection, weeklySummary, isHoliday, fmt, buildCollectionTimes } from './schedule.js';
+import { cellsFor, loadCells } from './data.js';
+import { settings, overrides, custom, hidden } from './store.js';
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const WALK_FACTOR = 1.25;   // 直線距離 → 道のりの目安
+const TIGHT_MIN = 5;        // 余裕がこれ未満なら「ぎりぎり」
+const MAX_LIST = 40;
+const MIN_ZOOM = 13;
+
+const st = {
+  cfg: settings.get(),
+  me: null,          // 現在地 {lat, lon}
+  origin: null,      // 距離をはかる起点
+  osm: new Map(),    // 取得済みのポスト
+  rows: [],
+  loading: null,
+  addMode: false,
+};
+
+// ---------- 地図 ----------
+const startView = st.cfg.view || { lat: 35.681, lon: 139.767, z: 16 }; // 最初は東京駅付近
+const map = L.map('map', { zoomControl: false, attributionControl: true }).setView([startView.lat, startView.lon], startView.z);
+L.control.zoom({ position: 'topright' }).addTo(map);
+L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png', {
+  maxZoom: 18, minZoom: 5,
+  attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a> | データ © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
+}).addTo(map);
+map.attributionControl.setPrefix(false);
+
+const layer = L.layerGroup().addTo(map);
+let meMarker = null, originMarker = null;
+const COLORS = { ok: '#c8102e', tight: '#e07b00', later: '#7d828b', unknown: '#7d828b' };
+
+// ---------- 計算 ----------
+function distM(a, b) {
+  const R = 6371000, r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+function allBoxes() {
+  const gone = hidden.all();
+  const list = [...st.osm.values(), ...custom.all().map(b => ({ ...b, mine: true }))];
+  return list.filter(b => !gone.has(b.id));
+}
+
+function scheduleOf(box) {
+  const o = overrides.get(box.id);
+  const ct = o?.ct || box.tags.collection_times;
+  return { ct, parsed: parseCollectionTimes(ct), edited: !!o?.ct, note: o?.note };
+}
+
+function evaluate(box, now) {
+  const d = distM(st.origin, box);
+  const walk = Math.max(1, Math.ceil(d * WALK_FACTOR / st.cfg.speed));
+  const sch = scheduleOf(box);
+  const row = { box, d, walk, ...sch, status: 'unknown', next: null, missed: null };
+  if (!sch.parsed) return row;
+  const arrive = new Date(now.getTime() + walk * 60000);
+  const first = nextCollection(sch.parsed, now);
+  const next = nextCollection(sch.parsed, arrive);
+  if (!next) { row.status = 'later'; return row; }
+  row.next = next;
+  row.margin = Math.floor((next.at - arrive) / 60000);
+  if (first && first.at < next.at && sameDay(first.at, now)) row.missed = first.at;
+  row.status = sameDay(next.at, now) ? (row.margin < TIGHT_MIN ? 'tight' : 'ok') : 'later';
+  return row;
+}
+
+const sameDay = (a, b) => a.toDateString() === b.toDateString();
+const hm = (d) => fmt(d.getHours() * 60 + d.getMinutes());
+const WD = ['日', '月', '火', '水', '木', '金', '土'];
+function dayLabel(at, now) {
+  if (sameDay(at, now)) return '今日';
+  const t = new Date(now); t.setDate(t.getDate() + 1);
+  if (sameDay(at, t)) return '明日';
+  return `${at.getMonth() + 1}/${at.getDate()}(${WD[at.getDay()]})`;
+}
+const distText = (m) => m < 1000 ? `${Math.round(m / 10) * 10}m` : `${(m / 1000).toFixed(1)}km`;
+const title = (b) => b.tags.name || (b.tags.ref ? `ポスト ${b.tags.ref}` : '郵便ポスト');
+
+function whenText(r, now) {
+  if (r.status === 'unknown') return '集荷時刻が未登録 <span class="tag">タップして登録</span>';
+  if (!r.next) return '集荷の予定が見つかりません';
+  const lead = r.status === 'later' ? '今日はもう間に合いません → ' : '';
+  const tail = r.status === 'later' ? '' : r.status === 'tight' ? `（余裕 ${Math.max(0, r.margin)}分・急いで）` : `（余裕 ${r.margin}分）`;
+  return `${lead}<b>${dayLabel(r.next.at, now)} ${hm(r.next.at)}</b> の集荷${r.status === 'later' ? '' : 'に間に合う'}${tail}`
+    + (r.next.uncertain ? '<span class="tag warn">祝日は推測</span>' : '')
+    + (r.edited ? '<span class="tag">自分で修正</span>' : '')
+    + (r.box.mine ? '<span class="tag">自分で追加</span>' : '');
+}
+
+// ---------- 描画 ----------
+function render() {
+  if (!st.origin) return;
+  const now = new Date();
+  const radius = 2500;
+  let rows = allBoxes().map(b => evaluate(b, now)).filter(r => r.d <= radius);
+  if (st.cfg.onlyToday) rows = rows.filter(r => r.status === 'ok' || r.status === 'tight');
+  const rank = { ok: 0, tight: 1, later: 2, unknown: 3 };
+  if (st.cfg.sort === 'time') rows.sort((a, b) => (a.next ? a.next.at : Infinity) - (b.next ? b.next.at : Infinity) || a.d - b.d);
+  else rows.sort((a, b) => a.d - b.d);
+  st.rows = rows.slice(0, MAX_LIST);
+
+  $('#list').innerHTML = st.rows.length ? st.rows.map((r, i) => `
+    <li class="item s-${r.status}" tabindex="0" data-i="${i}">
+      <span class="dot" aria-hidden="true"></span>
+      <span class="name">${esc(title(r.box))}</span>
+      <span class="dist">${distText(r.d)}・徒歩${r.walk}分</span>
+      <span class="when">${whenText(r, now)}</span>
+    </li>`).join('')
+    : `<li class="empty">${st.osm.size || custom.all().length ? '条件に合うポストがありません。' : 'この辺りのポストはまだ登録されていません。'}<br>見つけたポストは「＋ 地図にないポストを追加」から登録できます。</li>`;
+
+  layer.clearLayers();
+  for (const [i, r] of st.rows.entries()) {
+    const unknown = r.status === 'unknown';
+    L.circleMarker([r.box.lat, r.box.lon], {
+      radius: r.status === 'ok' || r.status === 'tight' ? 9 : 7,
+      color: unknown ? COLORS.unknown : '#ffffff', weight: unknown ? 3 : 2,
+      fillColor: unknown ? '#ffffff' : COLORS[r.status], fillOpacity: 1,
+    }).addTo(layer).on('click', () => openDetail(i))
+      .bindTooltip(r.next ? `${dayLabel(r.next.at, now)} ${hm(r.next.at)}` : '時刻不明', { direction: 'top', offset: [0, -8] });
+  }
+}
+
+function setStatus(text, error = false) {
+  const el = $('#status');
+  el.textContent = text;
+  el.classList.toggle('error', error);
+}
+
+function setOrigin(p, isMe) {
+  st.origin = p;
+  if (originMarker) { originMarker.remove(); originMarker = null; }
+  if (!isMe) originMarker = L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="origin-dot"></div>', iconSize: [14, 14] }), interactive: false }).addTo(map);
+}
+
+// ---------- データの取得 ----------
+async function load(force = false) {
+  if (map.getZoom() < MIN_ZOOM) { setStatus('地図を拡大すると、ポストを探せます。'); return; }
+  const b = map.getBounds();
+  const c = map.getCenter();
+  const ids = cellsFor({ s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast() }, { lat: c.lat, lon: c.lng });
+  st.loading?.abort();
+  const ctl = new AbortController();
+  st.loading = ctl;
+  setStatus('ポストを探しています…');
+  try {
+    const els = await loadCells(ids, { force, signal: ctl.signal });
+    for (const x of els) st.osm.set(x.id, x);
+    setStatus('');
+    render();
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+    setStatus(e.message, true);
+    render();
+  } finally {
+    if (st.loading === ctl) st.loading = null;
+  }
+}
+
+let moveTimer;
+map.on('moveend', () => {
+  const c = map.getCenter();
+  settings.set({ view: { lat: c.lat, lon: c.lng, z: map.getZoom() } });
+  clearTimeout(moveTimer);
+  moveTimer = setTimeout(() => load(), 400);
+});
+
+// ---------- 現在地 ----------
+function locate() {
+  if (!navigator.geolocation) { setStatus('この端末では位置情報が使えません。地図を動かして「この辺りで探す」を押してください。', true); return; }
+  setStatus('現在地を確認しています…');
+  navigator.geolocation.getCurrentPosition((pos) => {
+    st.me = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+    if (meMarker) meMarker.remove();
+    meMarker = L.marker([st.me.lat, st.me.lon], { icon: L.divIcon({ className: '', html: '<div class="me-dot"></div>', iconSize: [18, 18] }), interactive: false, zIndexOffset: 1000 }).addTo(map);
+    setOrigin(st.me, true);
+    map.setView([st.me.lat, st.me.lon], Math.max(map.getZoom(), 16));
+    render();
+    load();
+  }, (err) => {
+    const msg = err.code === 1 ? '位置情報の利用が許可されていません。' : '現在地を取得できませんでした。';
+    setStatus(`${msg}地図を動かして「この辺りで探す」を押してください。`, true);
+  }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+}
+
+// ---------- 詳細シート ----------
+function weekTable(parsed, now) {
+  const w = weeklySummary(parsed);
+  if (!w) return '<p class="muted">集荷時刻はまだ登録されていません。ポストの表示板を見て登録してください。</p>';
+  const t = (a) => a && a.length ? a.map(fmt).join('　') : 'なし';
+  const hol = isHoliday(now), dow = now.getDay();
+  const today = hol ? (w.holiday ? 'hol' : 'sun') : dow === 0 ? 'sun' : dow === 6 ? 'sat' : 'wd';
+  const wdRow = w.weekday
+    ? `<tr class="${today === 'wd' ? 'today' : ''}"><th>平日</th><td>${t(w.weekday)}</td></tr>`
+    : w.weekdayDetail.map((a, i) => `<tr class="${today === 'wd' && dow === i + 1 ? 'today' : ''}"><th>${WD[i + 1]}曜</th><td>${t(a)}</td></tr>`).join('');
+  const holRow = w.holiday
+    ? `<tr class="${today === 'sun' ? 'today' : ''}"><th>日曜</th><td>${t(w.sunday)}</td></tr><tr class="${today === 'hol' ? 'today' : ''}"><th>祝日</th><td>${t(w.holiday)}</td></tr>`
+    : `<tr class="${today === 'sun' ? 'today' : ''}"><th>日曜・祝日</th><td>${t(w.sunday)}${w.sunday.length ? ' <span class="tag warn">祝日は推測</span>' : ''}</td></tr>`;
+  return `<table class="week"><tbody>${wdRow}<tr class="${today === 'sat' ? 'today' : ''}"><th>土曜</th><td>${t(w.saturday)}</td></tr>${holRow}</tbody></table>`
+    + (parsed.partial ? '<p class="muted">一部の書式は読み取れませんでした。</p>' : '');
+}
+
+function openDetail(i) {
+  const r = st.rows[i];
+  if (!r) return;
+  showDetail(r);
+}
+
+function showDetail(r) {
+  const now = new Date();
+  const b = r.box;
+  const checked = b.tags['check_date:collection_times'] || b.tags.check_date;
+  const dest = `${b.lat},${b.lon}`;
+  const big = r.next
+    ? `<div class="big"><div class="muted">${r.status === 'later' ? '今日はもう間に合いません。次は' : '歩いて間に合う集荷'}</div><div class="t">${dayLabel(r.next.at, now)} ${hm(r.next.at)}</div>
+       <div class="muted">徒歩 約${r.walk}分（${distText(r.d)}）${r.status !== 'later' ? `・余裕 ${Math.max(0, r.margin)}分` : ''}${r.missed ? `・${hm(r.missed)} の集荷には間に合いません` : ''}</div></div>`
+    : `<div class="big"><div class="muted">徒歩 約${r.walk}分（${distText(r.d)}）</div></div>`;
+  $('#detail-body').innerHTML = `
+    <div class="s-${r.status}">
+      <h2>${esc(title(b))}</h2>
+      <div class="muted">${esc(b.tags.operator || '')}${b.tags['post_box:apertures'] ? `・投函口 ${esc(b.tags['post_box:apertures'])}つ` : ''}</div>
+      ${big}
+      <h3>集荷時刻</h3>
+      ${weekTable(r.parsed, now)}
+      <p class="muted">出典：${r.box.mine ? '自分で追加' : r.edited ? '自分で修正（この端末だけ）' : 'OpenStreetMap'}${checked && !r.edited ? `・確認日 ${esc(checked)}` : ''}</p>
+      ${r.note ? `<p>メモ：${esc(r.note)}</p>` : ''}
+      ${b.tags.note ? `<p class="muted">OSMの注記：${esc(b.tags.note)}</p>` : ''}
+      <div class="actions">
+        <a class="btn primary" href="https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=walking" target="_blank" rel="noopener">徒歩ルート</a>
+        <button class="btn" id="btn-edit">時刻を直す</button>
+        <button class="btn" id="btn-gone">${r.box.mine ? '削除する' : 'このポストはもうない'}</button>
+      </div>
+      <div id="edit-area"></div>
+      <p class="muted">
+        ${r.box.osm ? `<a href="https://www.openstreetmap.org/${esc(r.box.osm)}" target="_blank" rel="noopener">OpenStreetMapで見る・直す</a>　` : ''}
+        <a href="https://map.japanpost.jp/p/search/" target="_blank" rel="noopener">日本郵便の検索で確認</a>
+      </p>
+      ${r.ct ? `<details><summary class="muted">登録されている書式</summary><p class="raw">${esc(r.ct)}</p></details>` : ''}
+    </div>`;
+  $('#btn-edit').onclick = () => editForm(r);
+  $('#btn-gone').onclick = () => {
+    if (r.box.mine) custom.remove(b.id); else hidden.toggle(b.id);
+    $('#detail').close();
+    render();
+  };
+  const dlg = $('#detail');
+  if (!dlg.open) dlg.showModal();
+}
+
+function splitTimes(arr) { return (arr || []).map(fmt).join(', '); }
+
+function editForm(r, onSave) {
+  const w = weeklySummary(r.parsed);
+  const area = $('#edit-area');
+  area.innerHTML = `
+    <form class="form" id="edit-form">
+      <p class="muted">ポストの表示板を見て入力してください。複数あるときは「9:30, 15:00」のように区切ります。集荷がない日は空欄にします。</p>
+      <label>平日<input name="weekday" inputmode="numeric" autocomplete="off" value="${esc(w ? splitTimes(w.weekday || w.weekdayDetail?.[0]) : '')}" placeholder="例 10:00, 15:30"></label>
+      <label>土曜<input name="saturday" inputmode="numeric" autocomplete="off" value="${esc(w ? splitTimes(w.saturday) : '')}"></label>
+      <label>日曜・祝日<input name="sunday" inputmode="numeric" autocomplete="off" value="${esc(w ? splitTimes(w.sunday) : '')}"></label>
+      ${r.box.mine || onSave ? `<label>名前（任意）<input name="name" autocomplete="off" value="${esc(r.box.tags.name || '')}" placeholder="例 駅前のポスト"></label>` : ''}
+      <label>メモ（任意）<input name="note" autocomplete="off" value="${esc(r.note || '')}"></label>
+      <div class="actions">
+        <button class="btn primary" type="submit">保存</button>
+        ${r.edited ? '<button class="btn" type="button" id="btn-reset">元に戻す</button>' : ''}
+      </div>
+    </form>`;
+  const form = $('#edit-form');
+  form.weekday.focus();
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(form));
+    const ct = buildCollectionTimes(fd);
+    if (onSave) { onSave(ct, fd); return; }
+    if (r.box.mine) {
+      custom.remove(r.box.id);
+      custom.add({ ...r.box, mine: undefined, tags: { ...r.box.tags, collection_times: ct, name: fd.name || undefined } });
+      overrides.set(r.box.id, { note: fd.note });
+    } else {
+      overrides.set(r.box.id, { ct, note: fd.note });
+    }
+    afterChange(r.box.id);
+  };
+  const reset = $('#btn-reset');
+  if (reset) reset.onclick = () => { overrides.remove(r.box.id); afterChange(r.box.id); };
+}
+
+function afterChange(id) {
+  render();
+  const i = st.rows.findIndex(x => x.box.id === id);
+  if (i >= 0) showDetail(st.rows[i]); else $('#detail').close();
+}
+
+// ---------- ポストの追加 ----------
+function setAddMode(on) {
+  st.addMode = on;
+  $('#add-hint').hidden = !on;
+  map.getContainer().style.cursor = on ? 'crosshair' : '';
+}
+map.on('click', (e) => {
+  if (!st.addMode) return;
+  setAddMode(false);
+  const box = { id: `c${Date.now()}`, lat: e.latlng.lat, lon: e.latlng.lng, tags: {} };
+  const r = { box: { ...box, mine: true }, d: st.origin ? distM(st.origin, box) : 0, walk: 0, parsed: null, note: '' };
+  $('#detail-body').innerHTML = `<h2>ポストを追加</h2><div id="edit-area"></div>`;
+  editForm(r, (ct, fd) => {
+    custom.add({ ...box, tags: { collection_times: ct, ...(fd.name ? { name: fd.name } : {}) } });
+    if (fd.note) overrides.set(box.id, { note: fd.note });
+    $('#detail').close();
+    render();
+  });
+  $('#detail').showModal();
+});
+
+// ---------- 操作 ----------
+$('#btn-locate').onclick = locate;
+$('#btn-here').onclick = () => {
+  const c = map.getCenter();
+  setOrigin({ lat: c.lat, lon: c.lng }, false);
+  render();
+  load();
+};
+$('#btn-add').onclick = () => setAddMode(true);
+$('#btn-add-cancel').onclick = () => setAddMode(false);
+$('#btn-refresh').onclick = () => load(true);
+$('#btn-about').onclick = () => $('#about').showModal();
+$('#speed').value = String(st.cfg.speed);
+$('#speed').onchange = (e) => { st.cfg.speed = Number(e.target.value); settings.set({ speed: st.cfg.speed }); render(); };
+$('#only-today').checked = st.cfg.onlyToday;
+$('#only-today').onchange = (e) => { st.cfg.onlyToday = e.target.checked; settings.set({ onlyToday: st.cfg.onlyToday }); render(); };
+for (const btn of document.querySelectorAll('[data-sort]')) {
+  btn.setAttribute('aria-pressed', String(btn.dataset.sort === st.cfg.sort));
+  btn.onclick = () => {
+    st.cfg.sort = btn.dataset.sort; settings.set({ sort: st.cfg.sort });
+    document.querySelectorAll('[data-sort]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    render();
+  };
+}
+$('#list').addEventListener('click', (e) => { const li = e.target.closest('.item'); if (li) openDetail(Number(li.dataset.i)); });
+$('#list').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { const li = e.target.closest('.item'); if (li) { e.preventDefault(); openDetail(Number(li.dataset.i)); } } });
+for (const d of document.querySelectorAll('dialog')) d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+
+function tick() {
+  const n = new Date();
+  $('#clock').textContent = hm(n);
+  render();
+}
+setInterval(tick, 30000);
+
+// ---------- 起動 ----------
+setOrigin({ lat: startView.lat, lon: startView.lon }, false);
+$('#clock').textContent = hm(new Date());
+load();
+locate();
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

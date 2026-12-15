@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>まにあうポスト</title>
+<meta name="description" content="現在地から近い郵便ポストと、今から歩いて間に合う集荷時刻がわかる地図アプリ。">
+<meta name="theme-color" content="#c8102e">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="bar">
+  <h1>まにあうポスト</h1>
+  <span id="clock" class="clock" aria-live="off"></span>
+  <button id="btn-about" class="icon-btn" aria-label="このアプリについて">?</button>
+</header>
+
+<main class="layout">
+  <section class="map-wrap">
+    <div id="map" aria-label="地図"></div>
+    <div class="map-actions">
+      <button id="btn-here" class="pill">この辺りで探す</button>
+      <button id="btn-locate" class="pill strong">現在地</button>
+    </div>
+    <div id="add-hint" class="add-hint" hidden>ポストの場所を地図でタップ <button id="btn-add-cancel" class="link">やめる</button></div>
+  </section>
+
+  <section class="panel">
+    <div class="tools">
+      <div class="seg" role="group" aria-label="並び順">
+        <button data-sort="dist" aria-pressed="true">近い順</button>
+        <button data-sort="time" aria-pressed="false">早く集荷される順</button>
+      </div>
+      <label class="check"><input type="checkbox" id="only-today"> 今日間に合うだけ</label>
+    </div>
+    <p id="status" class="status" role="status"></p>
+    <ol id="list" class="list"></ol>
+    <div class="panel-foot">
+      <button id="btn-add" class="link">＋ 地図にないポストを追加</button>
+      <button id="btn-refresh" class="link">この範囲のデータを更新</button>
+      <label class="speed">歩く速さ
+        <select id="speed">
+          <option value="60">ゆっくり</option>
+          <option value="80" selected>ふつう</option>
+          <option value="100">早歩き</option>
+        </select>
+      </label>
+    </div>
+  </section>
+</main>
+
+<dialog id="detail" class="sheet">
+  <form method="dialog" class="sheet-close"><button aria-label="閉じる">×</button></form>
+  <div id="detail-body"></div>
+</dialog>
+
+<dialog id="about" class="sheet">
+  <form method="dialog" class="sheet-close"><button aria-label="閉じる">×</button></form>
+  <h2>このアプリについて</h2>
+  <p>近くの郵便ポストと、今から歩いて<strong>間に合う集荷時刻</strong>を表示します。</p>
+  <ul>
+    <li>ポストの場所と集荷時刻は <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> の投稿データ（© OpenStreetMap contributors, ODbL）です。抜けや古い情報があります。</li>
+    <li>実際の集荷時刻はポストの表示板で確認してください。時刻を直したときは、この端末に保存されます。</li>
+    <li>徒歩時間は直線距離に 1.25 倍をかけた目安です。</li>
+    <li>祝日の時刻が登録されていないポストは「日曜・休日」と同じとみなし、「推測」と表示します。</li>
+    <li>日本郵便株式会社とは関係のない個人のアプリです。</li>
+  </ul>
+  <p class="muted">位置情報はこの端末の中でだけ使い、外に送るのは地図の範囲（ポストを探す範囲）だけです。</p>
+</dialog>
+
+<script src="vendor/leaflet.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
