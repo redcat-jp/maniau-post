@@ -177,3 +177,9 @@ a { color: inherit; }
 .geo-ok { padding: 10px 12px; border-radius: 10px; background: var(--surface); }
 .geo-err { color: var(--red); font-weight: 700; }
 .geo-pick { width: 100%; justify-content: flex-start; text-align: left; min-height: 44px; height: auto; padding: 8px 12px; font-weight: 600; margin-top: 6px; }
+
+/* 「シンプル」地図：地理院の淡色地図を灰色に。ダークモードでは明暗を反転する */
+.tiles-simple { filter: grayscale(1) brightness(1.03); }
+@media (prefers-color-scheme: dark) {
+  .tiles-simple { filter: grayscale(1) invert(1) brightness(.82) contrast(.92); }
+}
