@@ -169,3 +169,11 @@ a { color: inherit; }
 [hidden] { display: none !important; }
 #edit-form { scroll-margin-top: 56px; }
 .add-hint { right: 60px; }
+
+/* 所在地から位置を決める */
+.geo { display: grid; gap: 8px; }
+.geo .btn { justify-self: start; }
+.geo-result p { margin: 0; }
+.geo-ok { padding: 10px 12px; border-radius: 10px; background: var(--surface); }
+.geo-err { color: var(--red); font-weight: 700; }
+.geo-pick { width: 100%; justify-content: flex-start; text-align: left; min-height: 44px; height: auto; padding: 8px 12px; font-weight: 600; margin-top: 6px; }

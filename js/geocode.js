@@ -39,3 +39,35 @@ export async function reverseAddress(lat, lon) {
   if (v.text) save(k, v);
   return v.text ? v : null;
 }
+
+/** 入力された所在地を検索しやすい形に整える（〒番号を外す、全角数字・ハイフンをそろえる） */
+export function normalizeAddress(s) {
+  return String(s || '')
+    .replace(/〒?\s*\d{3}[-－ー]?\d{4}\s*/, '')
+    .replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/[－−‐―]/g, '-')
+    .replace(/(\d)ー(?=\d)/g, '$1-') // 「ー」は数字の間だけハイフンにする（「ニュータウン」などはそのまま）
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+/** 番地まで特定できた結果か（町名だけの結果はおおよその位置） */
+export const isPrecise = (title) => /[0-9０-９]/.test(title);
+
+/**
+ * 所在地から位置を探す（国土地理院の住所検索）。
+ * 返り値: [{ title, lat, lon, precise }]（見つからなければ空配列）
+ */
+export async function searchAddress(q) {
+  const s = normalizeAddress(q);
+  if (!s) return [];
+  const res = await fetch(`https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(s)}`);
+  if (!res.ok) throw new Error(String(res.status));
+  const j = await res.json();
+  return (Array.isArray(j) ? j : []).map(f => ({
+    title: f.properties?.title || '',
+    lon: f.geometry?.coordinates?.[0],
+    lat: f.geometry?.coordinates?.[1],
+    precise: isPrecise(f.properties?.title || ''),
+  })).filter(x => Number.isFinite(x.lat) && Number.isFinite(x.lon));
+}

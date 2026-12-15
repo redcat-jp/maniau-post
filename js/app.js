@@ -1,7 +1,7 @@
 import { parseCollectionTimes, nextCollection, weeklySummary, isHoliday, fmt, buildCollectionTimes } from './schedule.js';
 import { cellsFor, loadCells } from './data.js';
 import { settings, overrides, custom, hidden } from './store.js';
-import { reverseAddress } from './geocode.js';
+import { reverseAddress, searchAddress } from './geocode.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -17,7 +17,8 @@ const st = {
   osm: new Map(),    // 取得済みのポスト
   rows: [],
   loading: null,
-  addMode: false,
+  mode: null,       // 'add'（ポストの追加）または 'move'（自分のポストの位置直し）
+  moveId: null,
 };
 
 // ---------- 地図 ----------
@@ -290,6 +291,7 @@ function showDetail(r) {
       <div class="actions">
         <a class="btn primary" href="https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=walking" target="_blank" rel="noopener">徒歩ルート</a>
         <button class="btn" id="btn-edit">情報を直す</button>
+        ${r.box.mine ? '<button class="btn" id="btn-move">地図で位置を直す</button>' : ''}
         <button class="btn" id="btn-gone">${r.box.mine ? '削除する' : 'このポストはもうない'}</button>
       </div>
       <div id="edit-area"></div>
@@ -300,6 +302,8 @@ function showDetail(r) {
       ${r.ct ? `<details><summary class="muted">登録されている書式</summary><p class="raw">${esc(r.ct)}</p></details>` : ''}
     </div>`;
   $('#btn-edit').onclick = () => editForm(r);
+  const mv = $('#btn-move');
+  if (mv) mv.onclick = () => { $('#detail').close(); map.setView([b.lat, b.lon], Math.max(map.getZoom(), 17)); setMode('move', b.id); };
   $('#btn-gone').onclick = () => {
     if (r.box.mine) custom.remove(b.id); else hidden.toggle(b.id);
     $('#detail').close();
@@ -337,6 +341,8 @@ const COLS = [['w', '平日', 'weekday'], ['s', '土曜日', 'saturday'], ['h', 
 function editForm(r, onSave) {
   const w = weeklySummary(r.parsed);
   const info = infoOf(r.box);
+  const own = !!(r.box.mine || onSave);
+  let picked = null; // 所在地から決めた位置
   const cols = { w: w ? (w.weekday || w.weekdayDetail?.[0] || []) : [], s: w ? w.saturday : [], h: w ? w.sunday : [] };
   const rows = Math.max(3, ...Object.values(cols).map(a => a.length));
   const cell = (c, i) => `<input type="time" name="${c}${i}" value="${cols[c][i] != null ? pad(cols[c][i]) : ''}" aria-label="${COLS.find(x => x[0] === c)[1]} ${i + 1}回目">`;
@@ -358,7 +364,8 @@ function editForm(r, onSave) {
         <label>電話番号<input name="tel" type="tel" inputmode="tel" autocomplete="off" value="${esc(info.tel)}" placeholder="例 0570-000-000"></label>
         <label>ポスト番号<input name="ref" autocomplete="off" value="${esc(info.ref)}" placeholder="表示板の番号"></label>
         <label>郵便番号<input name="zip" inputmode="numeric" autocomplete="off" value="${esc(info.zip)}" placeholder="例 860-8798"></label>
-        <label>ポスト所在地<input name="addr" autocomplete="off" value="${esc(info.addr)}" placeholder="空欄なら位置から自動で表示"></label>
+        <label>ポスト所在地<input name="addr" autocomplete="off" value="${esc(info.addr)}" placeholder="${own ? '例 熊本市北区打越町7-1' : '空欄なら位置から自動で表示'}"></label>
+        ${own ? `<div class="geo"><button type="button" class="btn" id="btn-geo">地図に反映</button><div id="geo-result" class="geo-result" role="status"></div></div>` : ''}
       </fieldset>
       ${r.box.mine || onSave ? `<label>名前（任意）<input name="name" autocomplete="off" value="${esc(r.box.tags.name || '')}" placeholder="例 駅前のポスト"></label>` : ''}
       <label>メモ（任意）<input name="note" autocomplete="off" value="${esc(r.note || '')}" placeholder="例 取集時刻が11:00に変更"></label>
@@ -375,17 +382,43 @@ function editForm(r, onSave) {
     for (const [c, , key] of COLS) fd[key] = Array.from({ length: rows }, (_, i) => fd[c + i]).filter(Boolean).join(',');
     const noTimes = !(fd.weekday || fd.saturday || fd.sunday);
     const ct = noTimes ? undefined : buildCollectionTimes(fd); // 時刻が全部空欄なら「未登録」のまま
-    if (onSave) { onSave(ct, fd); return; }
+    if (onSave) {
+      const err = onSave(ct, fd, picked);
+      if (err) showGeo(`<p class="geo-err">${esc(err)}</p>`);
+      return;
+    }
     if (r.box.mine) {
-      custom.remove(r.box.id);
-      custom.add({ ...r.box, mine: undefined, tags: { ...r.box.tags, collection_times: ct, name: fd.name || undefined } });
+      const pos = picked || { lat: r.box.lat, lon: r.box.lon };
+      replaceCustom({ ...r.box, mine: undefined, lat: pos.lat, lon: pos.lon, tags: { ...r.box.tags, collection_times: ct, name: fd.name || undefined } });
       overrides.set(r.box.id, extra(fd));
+      if (picked) { $('#detail').close(); showOnMap(pos.lat, pos.lon); return; }
     } else {
       // 時刻を変えていなければ OSM の値をそのまま使い続ける
       const same = !ct || (r.ct && !r.edited && buildCollectionTimes(splitWeek(r.parsed)) === ct);
       overrides.set(r.box.id, { ...extra(fd), ct: same ? undefined : ct });
     }
     afterChange(r.box.id);
+  };
+  const showGeo = (html) => { const g = $('#geo-result'); if (g) g.innerHTML = html; };
+  const geoBtn = $('#btn-geo');
+  if (geoBtn) geoBtn.onclick = async () => {
+    const q = form.addr.value;
+    if (!q.trim()) { showGeo('<p class="geo-err">所在地を入力してください。</p>'); return; }
+    showGeo('<p class="muted">場所を探しています…</p>');
+    let list;
+    try { list = await searchAddress(q); } catch { showGeo('<p class="geo-err">場所を調べられませんでした。通信状況を確認してください。</p>'); return; }
+    if (!list.length) { showGeo('<p class="geo-err">見つかりませんでした。市区町村から入力してみてください。</p>'); return; }
+    const from = st.me || st.origin;
+    if (from) list.sort((a, b) => distM(from, a) - distM(from, b));
+    const choose = (x) => {
+      picked = { lat: x.lat, lon: x.lon };
+      showGeo(`<p class="geo-ok">${esc(x.title)}${from ? `（ここから ${distText(distM(from, x))}）` : ''}<br>
+        <span class="muted">${x.precise ? '番地の位置に置きます。' : '町名までしかわからなかったので、おおよその位置です。保存したあと「地図で位置を直す」で調整できます。'}「保存」で確定します。</span></p>`);
+    };
+    if (list.length === 1) { choose(list[0]); return; }
+    showGeo(`<p class="muted">候補が ${list.length} 件あります。選んでください。</p>` + list.slice(0, 5).map((x, i) =>
+      `<button type="button" class="btn geo-pick" data-i="${i}">${esc(x.title)}${from ? `（${distText(distM(from, x))}）` : ''}</button>`).join(''));
+    for (const b of document.querySelectorAll('.geo-pick')) b.onclick = () => choose(list[Number(b.dataset.i)]);
   };
   const reset = $('#btn-reset');
   if (reset) reset.onclick = () => { overrides.set(r.box.id, { ...overrides.get(r.box.id), ct: undefined }); afterChange(r.box.id); };
@@ -397,28 +430,65 @@ function afterChange(id) {
   if (i >= 0) showDetail(st.rows[i]); else $('#detail').close();
 }
 
-// ---------- ポストの追加 ----------
-function setAddMode(on) {
-  st.addMode = on;
-  $('#add-hint').hidden = !on;
+// ---------- ポストの追加と位置直し ----------
+function setMode(mode, moveId = null) {
+  st.mode = mode;
+  st.moveId = moveId;
+  $('#add-hint').hidden = !mode;
+  $('#add-hint-text').textContent = mode === 'move' ? '新しい位置を地図でタップ' : 'ポストの場所を地図でタップ';
   $('#btn-add-here').hidden = !st.me;
-  map.getContainer().style.cursor = on ? 'crosshair' : '';
+  $('#btn-add-here').textContent = mode === 'move' ? '今いる場所に移す' : '今いる場所に追加';
+  $('#btn-add-addr').hidden = mode !== 'add';
+  map.getContainer().style.cursor = mode ? 'crosshair' : '';
 }
-map.on('click', (e) => { if (st.addMode) startAdd(e.latlng.lat, e.latlng.lng); });
+const setAddMode = (on) => setMode(on ? 'add' : null);
+
+map.on('click', (e) => {
+  if (st.mode === 'add') startAdd(e.latlng.lat, e.latlng.lng);
+  else if (st.mode === 'move') moveCustom(st.moveId, e.latlng.lat, e.latlng.lng);
+});
 $('#btn-add-here').onclick = () => {
   if (!st.me) { setStatus('現在地がわかりません。地図でポストの場所をタップしてください。', true); return; }
-  startAdd(st.me.lat, st.me.lon);
+  if (st.mode === 'move') moveCustom(st.moveId, st.me.lat, st.me.lon);
+  else startAdd(st.me.lat, st.me.lon);
 };
+$('#btn-add-addr').onclick = () => startAdd(null, null);
+
+/** 自分のポストを置き換える（位置や情報の更新） */
+function replaceCustom(box) {
+  custom.remove(box.id);
+  custom.add(box);
+}
+
+/** 保存したポストが見える位置へ地図を動かす。遠ければ、そこを起点に探し直す */
+function showOnMap(lat, lon) {
+  if (!st.origin || distM(st.origin, { lat, lon }) > 2000) setOrigin({ lat, lon }, false);
+  map.setView([lat, lon], Math.max(map.getZoom(), 16));
+  render();
+}
+
+function moveCustom(id, lat, lon) {
+  setMode(null);
+  const b = custom.all().find(x => x.id === id);
+  if (!b) return;
+  replaceCustom({ ...b, lat, lon });
+  showOnMap(lat, lon);
+  setStatus('ポストの位置を直しました。');
+}
+
 function startAdd(lat, lon) {
-  setAddMode(false);
+  setMode(null);
   const box = { id: `c${Date.now()}`, lat, lon, tags: {} };
-  const r = { box: { ...box, mine: true }, d: st.origin ? distM(st.origin, box) : 0, walk: 0, parsed: null, note: '' };
-  $('#detail-body').innerHTML = `<h2>ポストを追加</h2><div id="edit-area"></div>`;
-  editForm(r, (ct, fd) => {
-    custom.add({ ...box, tags: { ...(ct ? { collection_times: ct } : {}), ...(fd.name ? { name: fd.name } : {}) } });
+  const r = { box: { ...box, mine: true }, d: st.origin && lat != null ? distM(st.origin, box) : 0, walk: 0, parsed: null, note: '' };
+  $('#detail-body').innerHTML = `<h2>ポストを追加</h2>${lat == null ? '<p class="muted">所在地を入力して「地図に反映」を押すと、その場所にポストを置きます。</p>' : ''}<div id="edit-area"></div>`;
+  editForm(r, (ct, fd, pos) => {
+    const p = pos || (lat != null ? { lat, lon } : null);
+    if (!p) return '所在地を入力して「地図に反映」を押し、場所を決めてください。';
+    custom.add({ ...box, lat: p.lat, lon: p.lon, tags: { ...(ct ? { collection_times: ct } : {}), ...(fd.name ? { name: fd.name } : {}) } });
     overrides.set(box.id, extra(fd));
     $('#detail').close();
-    render();
+    showOnMap(p.lat, p.lon);
+    return null;
   });
   $('#detail').showModal();
 }
