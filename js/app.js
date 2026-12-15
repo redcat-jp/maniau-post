@@ -23,11 +23,37 @@ const st = {
 const startView = st.cfg.view || { lat: 35.681, lon: 139.767, z: 16 }; // 最初は東京駅付近
 const map = L.map('map', { zoomControl: false, attributionControl: true }).setView([startView.lat, startView.lon], startView.z);
 L.control.zoom({ position: 'topright' }).addTo(map);
-L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png', {
-  maxZoom: 18, minZoom: 5,
-  attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a> | データ © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
-}).addTo(map);
 map.attributionControl.setPrefix(false);
+
+// 地図の種類。simple は端末のダークモードに合わせて明暗を切り替える
+const OSM_ATTR = 'ポスト © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors';
+const GSI_ATTR = '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a> | ' + OSM_ATTR;
+const CARTO_ATTR = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors © <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>';
+const darkMq = window.matchMedia?.('(prefers-color-scheme: dark)');
+const STYLES = [
+  { id: 'simple', label: 'シンプル', make: () => L.tileLayer(
+    `https://{s}.basemaps.cartocdn.com/${darkMq?.matches ? 'dark_all' : 'light_all'}/{z}/{x}/{y}{r}.png`,
+    { subdomains: 'abcd', maxZoom: 20, minZoom: 5, attribution: CARTO_ATTR }) },
+  { id: 'pale', label: '淡色', make: () => L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png',
+    { maxZoom: 18, minZoom: 5, attribution: GSI_ATTR }) },
+  { id: 'std', label: '標準', make: () => L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png',
+    { maxZoom: 18, minZoom: 5, attribution: GSI_ATTR }) },
+];
+let base = null;
+function setStyle(id) {
+  const s = STYLES.find(x => x.id === id) || STYLES[0];
+  if (base) base.remove();
+  base = s.make().addTo(map);
+  base.bringToBack();
+  document.getElementById('btn-style').textContent = `地図：${s.label}`;
+  settings.set({ mapStyle: s.id });
+}
+setStyle(st.cfg.mapStyle);
+document.getElementById('btn-style').onclick = () => {
+  const i = STYLES.findIndex(x => x.id === (settings.get().mapStyle || 'simple'));
+  setStyle(STYLES[(i + 1) % STYLES.length].id);
+};
+darkMq?.addEventListener?.('change', () => { if ((settings.get().mapStyle || 'simple') === 'simple') setStyle('simple'); });
 
 const layer = L.layerGroup().addTo(map);
 let meMarker = null, originMarker = null;

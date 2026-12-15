@@ -9,7 +9,7 @@ function write(k, v) {
 }
 
 export const settings = {
-  get: () => ({ speed: 80, sort: 'dist', onlyToday: false, view: null, ...read('settings', {}) }),
+  get: () => ({ speed: 80, sort: 'dist', onlyToday: false, view: null, mapStyle: 'simple', ...read('settings', {}) }),
   set: (patch) => write('settings', { ...settings.get(), ...patch }),
 };
 
