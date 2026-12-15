@@ -63,6 +63,16 @@
 </dialog>
 
 <input type="file" id="photo-input" accept="image/*" capture="environment" hidden>
+<input type="file" id="photo-pick" accept="image/*" hidden>
+<dialog id="photo-src" class="sheet photo-src">
+  <h3>写真を選ぶ</h3>
+  <div class="src-btns">
+    <button class="btn primary" id="btn-src-camera">カメラで撮る</button>
+    <button class="btn" id="btn-src-library">保存した写真から選ぶ</button>
+    <form method="dialog"><button class="btn">やめる</button></form>
+  </div>
+  <p class="muted">保存した写真に撮影場所が記録されていれば、その場所に登録します。記録がなければ、地図で場所を選びます。</p>
+</dialog>
 <dialog id="viewer" class="viewer">
   <div class="viewer-bar"><button id="btn-zoom" class="pill">拡大</button><form method="dialog"><button class="pill">閉じる</button></form></div>
   <div class="viewer-img"><img id="viewer-img" alt="ポストの写真"></div>

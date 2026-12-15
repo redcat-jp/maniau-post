@@ -157,7 +157,7 @@ a { color: inherit; }
 
 /* 表示板と同じ並びの入力欄 */
 .add-hint { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.add-btns { display: flex; gap: 8px; }
+.add-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .add-btns .pill { min-height: 40px; box-shadow: none; }
 .add-btns .pill:not(.strong) { background: transparent; color: inherit; border-color: currentColor; }
 .plate fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 0; display: grid; gap: 10px; }
@@ -219,3 +219,8 @@ a { color: inherit; }
 .flow b { display: block; font-size: 15px; }
 .flow span { display: block; font-size: 13px; color: var(--muted, #666); }
 .f-u { --c: #c8102e; } .f-p { --c: #1565c0; } .f-o { --c: #2e7d32; } .f-g { --c: #666; }
+
+/* 写真をどこから取るか */
+.photo-src .src-btns { display: grid; gap: 10px; margin: 8px 0; }
+.photo-src .src-btns .btn, .photo-src form .btn { width: 100%; min-height: 48px; font-size: 16px; }
+.photo-src form { margin: 0; }

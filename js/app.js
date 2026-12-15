@@ -640,11 +640,20 @@ function afterChange(id) {
 // ---------- 写真 ----------
 let photoTarget = null;
 const urls = new Map();
+/** 写真をどこから取るか（カメラ／保存した写真）を選んでもらう */
 function pickPhoto(target) {
   photoTarget = target;
-  const inp = $('#photo-input');
-  inp.value = '';
-  inp.click();
+  $('#photo-src').showModal();
+}
+for (const [btn, input, source] of [['#btn-src-camera', '#photo-input', 'camera'], ['#btn-src-library', '#photo-pick', 'library']]) {
+  $(btn).onclick = () => {
+    $('#photo-src').close();
+    if (!photoTarget) return;
+    photoTarget.source = source;
+    const inp = $(input);
+    inp.value = '';
+    inp.click();
+  };
 }
 
 /** 写真を表示する。detail=true なら撮り直し・削除の操作も出す */
@@ -680,7 +689,7 @@ $('#btn-zoom').onclick = () => {
   $('#btn-zoom').textContent = z ? '全体を表示' : '拡大';
 };
 
-$('#photo-input').onchange = async (e) => {
+async function onPhotoFile(e) {
   const file = e.target.files?.[0];
   const target = photoTarget;
   photoTarget = null;
@@ -697,13 +706,16 @@ $('#photo-input').onchange = async (e) => {
     afterChange(target.attach);
     return;
   }
-  // 写真だけでポストを登録：場所は「写真の位置情報」→「現在地」→「地図をタップ」の順
-  const pos = gps || st.me;
+  // 写真だけでポストを登録：場所は「写真の位置情報」→「現在地」→「地図をタップ」の順。
+  // 保存した写真は別の場所で撮ったかもしれないので、位置情報がなければ地図で選んでもらう
+  const pos = gps || (target.source === 'camera' ? st.me : null);
   if (pos) { await addPhotoBox(blob, pos.lat, pos.lon, gps ? '写真の位置情報' : '今いる場所'); return; }
   st.pendingPhoto = blob;
   setMode('photo');
-  setStatus('');
-};
+  if (target.source === 'library') $('#add-hint-text').textContent = '写真に撮影場所の記録がありません。ポストの場所を地図でタップ';
+}
+$('#photo-input').onchange = onPhotoFile;
+$('#photo-pick').onchange = onPhotoFile;
 
 async function addPhotoBox(blob, lat, lon, where) {
   const id = `c${Date.now()}`;
@@ -722,6 +734,7 @@ function setMode(mode, moveId = null) {
   st.moveId = moveId;
   $('#add-hint').hidden = !mode;
   $('#add-hint-text').textContent = mode === 'move' ? '新しい位置を地図でタップ' : mode === 'photo' ? '写真のポストの場所を地図でタップ' : 'ポストの場所を地図でタップ';
+  if (mode === 'photo') map.setZoom(Math.max(map.getZoom(), 17));
   $('#btn-add-here').hidden = !st.me;
   $('#btn-add-here').textContent = mode === 'move' ? '今いる場所に移す' : '今いる場所に追加';
   $('#btn-add-addr').hidden = mode !== 'add';
