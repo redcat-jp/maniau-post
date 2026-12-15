@@ -1,4 +1,4 @@
-# 毎日1回、OpenStreetMap の日本のデータ（Geofabrik）から郵便ポストだけを取り出し、
+# 毎日1回、OpenStreetMap（Overpass API）から日本全国の郵便ポストだけを取り出し、
 # アプリが読む区画ごとのファイル（data/）を作り直して公開する。費用はかからない（公開リポジトリ）。
 name: ポストのデータを作る
 
@@ -18,25 +18,12 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
-      - name: osmium を入れる
-        run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
-
-      - name: 日本のデータをダウンロード（Geofabrik）
-        run: curl -fsSL --retry 3 --retry-delay 30 -o japan.osm.pbf https://download.geofabrik.de/asia/japan-latest.osm.pbf
-
-      - name: 郵便ポストだけを取り出す
-        run: |
-          osmium tags-filter japan.osm.pbf nwr/amenity=post_box -o postboxes.osm.pbf
-          osmium export postboxes.osm.pbf -f geojsonseq -a type,id -o postboxes.geojsonseq
-          echo "OSM_TIME=$(osmium fileinfo -g header.option.osmosis_replication_timestamp japan.osm.pbf)" >> "$GITHUB_ENV"
-          rm japan.osm.pbf
-
-      - name: 区画ごとのファイルを作る
-        run: python3 scripts/build_data.py postboxes.geojsonseq data "$OSM_TIME"
+      - name: 日本全国の郵便ポストを取得して、区画ごとのファイルを作る（Overpass API に1日1回）
+        run: python3 scripts/build_data.py --fetch data
 
       - name: 変わっていれば公開する
         env:
@@ -45,7 +32,7 @@ jobs:
           git add -A data
           if git diff --cached --quiet -- data/cells; then echo "ポストのデータに変化なし"; exit 0; fi
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "ポストのデータを更新（OSM ${OSM_TIME}）"
+            commit -q -m "ポストのデータを更新"
           git pull -q --rebase origin main
           git push -q origin HEAD:main
           # GitHub Pages を作り直す（自動で始まらない場合のため）
