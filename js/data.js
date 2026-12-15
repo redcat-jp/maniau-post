@@ -1,4 +1,6 @@
-// OpenStreetMap（Overpass API）から郵便ポストを区画単位で取得する。
+// 郵便ポストを区画単位で取得する。
+// まず、毎日1回 GitHub が OpenStreetMap から作っている区画ごとのファイル（data/）を読む。
+// それが無いときや読めないときだけ、Overpass API に直接問い合わせる。
 import { cells } from './store.js';
 
 export const CELL_LAT = 0.02;   // 約 2.2 km
@@ -14,7 +16,7 @@ const KEEP = ['collection_times', 'name', 'ref', 'operator', 'note', 'descriptio
 
 export const cellId = (lat, lon) => `${Math.floor(lat / CELL_LAT)}_${Math.floor(lon / CELL_LON)}`;
 
-function cellBox(id) {
+export function cellBox(id) {
   const [a, b] = id.split('_').map(Number);
   return { s: a * CELL_LAT, w: b * CELL_LON, n: (a + 1) * CELL_LAT, e: (b + 1) * CELL_LON };
 }
@@ -54,8 +56,40 @@ async function query(q, signal) {
   throw lastErr;
 }
 
-/** 区画のポストを返す。キャッシュにないものだけまとめて取得 */
+// ---------- 毎日作っているファイル（data/） ----------
+let metaP = null;
+/** data/meta.json（作成日時・ポストのある区画の一覧）。無ければ null */
+export function loadMeta(force = false) {
+  if (!metaP || force) {
+    metaP = fetch('data/meta.json', { cache: force ? 'reload' : 'no-cache' })
+      .then(r => r.ok ? r.json() : null)
+      .then(m => (m && Array.isArray(m.cells) ? { ...m, set: new Set(m.cells) } : null))
+      .catch(() => null);
+  }
+  return metaP;
+}
+
+async function staticCells(ids, meta, { force, signal }) {
+  const out = [];
+  await Promise.all(ids.filter(id => meta.set.has(id)).map(async (id) => {
+    const r = await fetch(`data/cells/${id}.json`, { signal, cache: force ? 'reload' : 'default' });
+    if (!r.ok) throw new Error(String(r.status));
+    out.push(...await r.json());
+  }));
+  return out;
+}
+
+/** 区画のポストを返す */
 export async function loadCells(ids, { force = false, signal } = {}) {
+  const meta = await loadMeta(force);
+  if (meta) {
+    try { return await staticCells(ids, meta, { force, signal }); } catch (e) { if (e.name === 'AbortError') throw e; }
+  }
+  return overpassCells(ids, { force, signal });
+}
+
+/** Overpass API に直接問い合わせる（キャッシュにないものだけまとめて取得） */
+async function overpassCells(ids, { force = false, signal } = {}) {
   const out = [];
   const missing = [];
   for (const id of ids) {

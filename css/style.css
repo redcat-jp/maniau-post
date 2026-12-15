@@ -209,3 +209,13 @@ a { color: inherit; }
 /* みんなに公開 */
 .pub { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 4px; }
 .pub-msg:empty { display: none; }
+.pending-badge { margin: 4px 0; padding: 6px 10px; border: 2px dashed #1565c0; border-radius: 10px; color: #1565c0; font-weight: 700; font-size: 14px; }
+@media (prefers-color-scheme: dark) { .pending-badge { color: #90caf9; border-color: #90caf9; } }
+
+/* 登録の流れ（？の画面） */
+.flow { list-style: none; counter-reset: f; padding: 0; margin: 8px 0 12px; display: grid; gap: 6px; }
+.flow li { counter-increment: f; position: relative; padding: 8px 10px 8px 44px; border: 2px solid var(--c); border-radius: 12px; }
+.flow li::before { content: counter(f); position: absolute; left: 10px; top: 8px; width: 24px; height: 24px; border-radius: 50%; background: var(--c); color: #fff; font-weight: 800; font-size: 14px; display: flex; align-items: center; justify-content: center; }
+.flow b { display: block; font-size: 15px; }
+.flow span { display: block; font-size: 13px; color: var(--muted, #666); }
+.f-u { --c: #c8102e; } .f-p { --c: #1565c0; } .f-o { --c: #2e7d32; } .f-g { --c: #666; }

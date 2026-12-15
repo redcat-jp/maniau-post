@@ -1,11 +1,12 @@
 import { parseCollectionTimes, nextCollection, weeklySummary, isHoliday, fmt, buildCollectionTimes } from './schedule.js';
-import { cellsFor, loadCells } from './data.js';
+import { cellsFor, loadCells, cellBox, loadMeta } from './data.js';
 import { settings, overrides, custom, hidden } from './store.js';
 import { reverseAddress, searchAddress } from './geocode.js';
 import { photos, shrink, gpsOf } from './photos.js';
 import { makeBackup, mergeBackup } from './backup.js';
 import { parsePlate } from './plate.js';
 import * as osm from './osm.js';
+import * as notes from './notes.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -24,6 +25,7 @@ const st = {
   mode: null,       // 'add'（ポストの追加）または 'move'（自分のポストの位置直し）
   moveId: null,
   photoIds: new Set(), // 写真が付いているポスト
+  pending: new Map(), // みんなから知らされた確認待ちのポスト（OSM のメモ）
   pendingPhoto: null, // 場所が決まっていない写真
 };
 
@@ -62,7 +64,7 @@ document.getElementById('btn-style').onclick = () => {
 
 const layer = L.layerGroup().addTo(map);
 let meMarker = null, originMarker = null;
-const COLORS = { ok: '#c8102e', tight: '#e07b00', later: '#7d828b', unknown: '#7d828b' };
+const COLORS = { ok: '#c8102e', tight: '#e07b00', later: '#7d828b', unknown: '#7d828b', pending: '#1565c0' };
 
 // ---------- 計算 ----------
 function distM(a, b) {
@@ -77,7 +79,8 @@ function allBoxes() {
   const mine = custom.all();
   // 本番の OSM に公開済みのポストは、自分の登録（写真やメモ付き）の方を出す
   const pub = new Set(mine.filter(b => b.pub?.server === 'prod').map(b => `${b.pub.type}/${b.pub.id}`));
-  const list = [...[...st.osm.values()].filter(b => !pub.has(b.osm)), ...mine.map(b => ({ ...b, mine: true }))];
+  const sent = new Set(mine.filter(b => b.shared).map(b => b.shared.id)); // 自分が知らせたメモは自分の登録の方を出す
+  const list = [...[...st.osm.values()].filter(b => !pub.has(b.osm)), ...[...st.pending.values()].filter(b => !sent.has(b.note)), ...mine.map(b => ({ ...b, mine: true }))];
   return list.filter(b => !gone.has(b.id));
 }
 
@@ -134,7 +137,7 @@ const val = (v) => v ? esc(v) : '<span class="muted">未登録</span>';
 const telHref = (s) => 'tel:' + String(s).replace(/[^\d+]/g, '');
 
 function whenText(r, now) {
-  if (r.status === 'unknown') return '集荷時刻が未登録 <span class="tag">タップして登録</span>' + (st.photoIds.has(r.box.id) ? '<span class="tag">写真あり</span>' : '');
+  if (r.status === 'unknown') return '集荷時刻が未登録 <span class="tag">タップして登録</span>' + (r.box.pending ? '<span class="tag warn">確認待ち</span>' : '') + (st.photoIds.has(r.box.id) ? '<span class="tag">写真あり</span>' : '');
   if (!r.next) return '集荷の予定が見つかりません';
   const lead = r.status === 'later' ? '今日はもう間に合いません → ' : '';
   const tail = r.status === 'later' ? '' : r.status === 'tight' ? `（余裕 ${Math.max(0, r.margin)}分・急いで）` : `（余裕 ${r.margin}分）`;
@@ -142,6 +145,7 @@ function whenText(r, now) {
     + (r.next.uncertain ? '<span class="tag warn">祝日は推測</span>' : '')
     + (r.edited ? '<span class="tag">自分で修正</span>' : '')
     + (r.box.mine ? '<span class="tag">自分で追加</span>' : '')
+    + (r.box.pending ? '<span class="tag warn">確認待ち</span>' : '')
     + (st.photoIds.has(r.box.id) ? '<span class="tag">写真あり</span>' : '');
 }
 
@@ -171,7 +175,8 @@ function render() {
     const unknown = r.status === 'unknown';
     L.circleMarker([r.box.lat, r.box.lon], {
       radius: r.status === 'ok' || r.status === 'tight' ? 9 : 7,
-      color: unknown ? COLORS.unknown : '#ffffff', weight: unknown ? 3 : 2,
+      color: r.box.pending ? COLORS.pending : unknown ? COLORS.unknown : '#ffffff', weight: unknown || r.box.pending ? 3 : 2,
+      dashArray: r.box.pending ? '3 3' : null,
       fillColor: unknown ? '#ffffff' : COLORS[r.status], fillOpacity: 1,
     }).addTo(layer).on('click', () => openDetail(i))
       .bindTooltip(r.next ? `${dayLabel(r.next.at, now)} ${hm(r.next.at)}` : '時刻不明', { direction: 'top', offset: [0, -8] });
@@ -201,6 +206,7 @@ async function load(force = false) {
   st.loading = ctl;
   setStatus('ポストを探しています…');
   try {
+    loadPending(ids, force, ctl.signal);
     const els = await loadCells(ids, { force, signal: ctl.signal });
     for (const x of els) st.osm.set(x.id, x);
     setStatus('');
@@ -212,6 +218,18 @@ async function load(force = false) {
   } finally {
     if (st.loading === ctl) st.loading = null;
   }
+}
+
+/** 確認待ちのポスト（みんなからの知らせ）。読めなくても普段の表示は続ける */
+async function loadPending(ids, force, signal) {
+  const bs = ids.map(cellBox);
+  const box = { s: Math.min(...bs.map(b => b.s)), w: Math.min(...bs.map(b => b.w)), n: Math.max(...bs.map(b => b.n)), e: Math.max(...bs.map(b => b.e)) };
+  try {
+    const list = await notes.pendingIn(box, { force, signal });
+    for (const [id, b] of st.pending) if (b.lat >= box.s && b.lat <= box.n && b.lon >= box.w && b.lon <= box.e) st.pending.delete(id);
+    for (const b of list) st.pending.set(b.id, b);
+    render();
+  } catch { /* 何もしない */ }
 }
 
 let moveTimer;
@@ -279,6 +297,7 @@ function showDetail(r) {
   $('#detail-body').innerHTML = `
     <div class="s-${r.status}">
       <h2>${esc(title(b))}</h2>
+      ${b.pending ? '<p class="pending-badge">確認待ち：みんなから知らされたポストです（まだ確認されていません）</p>' : ''}
       <div class="muted">${esc(b.tags.operator || '')}${b.tags['post_box:apertures'] ? `・投函口 ${esc(b.tags['post_box:apertures'])}つ` : ''}</div>
       ${big}
       <div id="photo-slot" class="photo-slot"></div>
@@ -293,7 +312,7 @@ function showDetail(r) {
       <h3>集荷時刻</h3>
       ${weekTable(r.parsed, now)}
       ${r.parsed ? '<p class="muted">表示板の時刻は「ごろ」の目安です。余裕を持って投函してください。</p>' : ''}
-      <p class="muted">時刻の出典：${r.box.mine ? '自分で登録' : r.edited ? '自分で修正（この端末だけ）' : 'OpenStreetMap'}${info.checked ? `・表示板で確認 ${esc(info.checked)}` : checked && !r.edited ? `・確認日 ${esc(checked)}` : ''}</p>
+      <p class="muted">時刻の出典：${r.box.mine ? '自分で登録' : r.edited ? '自分で修正（この端末だけ）' : r.box.pending ? 'みんなからの知らせ（確認待ち）' : 'OpenStreetMap'}${info.checked ? `・表示板で確認 ${esc(info.checked)}` : checked && !r.edited ? `・確認日 ${esc(checked)}` : ''}</p>
       ${r.note ? `<p>メモ：${esc(r.note)}</p>` : ''}
       ${b.tags.note ? `<p class="muted">OSMの注記：${esc(b.tags.note)}</p>` : ''}
       <div class="actions">
@@ -307,6 +326,7 @@ function showDetail(r) {
       ${pubBlock(r, info)}
       <p class="muted">
         ${r.box.osm ? `<a href="https://www.openstreetmap.org/${esc(r.box.osm)}" target="_blank" rel="noopener">OpenStreetMapで見る・直す</a>　` : ''}
+        ${r.box.pending ? `<a href="${esc(notes.noteUrl(r.box.note))}" target="_blank" rel="noopener">OpenStreetMapのメモを見る</a>　` : ''}
         <a href="https://map.japanpost.jp/p/search/" target="_blank" rel="noopener">日本郵便の検索で確認</a>
       </p>
       ${r.ct ? `<details><summary class="muted">登録されている書式</summary><p class="raw">${esc(r.ct)}</p></details>` : ''}
@@ -478,24 +498,36 @@ const pubSummary = (t) => [
 ].join('\n');
 
 function pubBlock(r, info) {
-  if (!osm.ready()) return '';
   const b = r.box, sv = osm.server(), me = osm.session();
-  const who = me ? `<p class="muted">ログイン中：${esc(me.user)}（${esc(sv.label)}）</p>`
-    : `<p class="muted">公開には OpenStreetMap のアカウント（無料）が必要です。お持ちでなければ <a href="${esc(osm.signupUrl())}" target="_blank" rel="noopener">アカウントを作る</a>。</p>`;
+  const who = !osm.ready() ? '' : me ? `<p class="muted">ログイン中：${esc(me.user)}（${esc(sv.label)}）</p>`
+    : `<p class="muted">正式な登録には OpenStreetMap のアカウント（無料）が必要です。お持ちでなければ <a href="${esc(osm.signupUrl())}" target="_blank" rel="noopener">アカウントを作る</a>。</p>`;
   const msg = '<p id="pub-msg" class="pub-msg" role="status"></p>';
-  if (b.mine && !b.pub) {
-    return `<section class="pub"><h3>みんなに公開</h3>
-      <p class="muted">${esc(sv.label)}に登録すると、このアプリを使う全員の地図に出ます。公開するのは<b>位置・集荷時刻・ポスト番号</b>だけです。写真・連絡先・電話番号・メモは公開しません。</p>
-      ${who}<div class="actions"><button class="btn primary" id="btn-publish">みんなに公開</button></div>${msg}</section>`;
-  }
+  const official = osm.ready() ? '<button class="btn" id="btn-publish">正式に登録（OSMアカウント）</button>' : '';
+  // 自分で追加したポスト
   if (b.mine && b.pub) {
-    if (b.pub.server !== osm.SERVER) return `<section class="pub"><p class="muted">${esc(osm.SERVERS[b.pub.server]?.label || b.pub.server)}に公開済みです。</p></section>`;
-    return `<section class="pub"><h3>公開済み</h3>
-      <p class="muted">${esc(sv.label)}に公開しています（<a href="${esc(osm.nodeUrl(b.pub.id))}" target="_blank" rel="noopener">見る</a>）。情報や位置を直したら、下のボタンで公開中の内容も更新できます。</p>
-      ${who}<div class="actions"><button class="btn" id="btn-pub-update">公開中の情報を更新</button></div>${msg}</section>`;
+    if (b.pub.server !== osm.SERVER) return `<section class="pub"><p class="muted">${esc(osm.SERVERS[b.pub.server]?.label || b.pub.server)}に登録済みです。</p></section>`;
+    return `<section class="pub"><h3>正式に登録済み</h3>
+      <p class="muted">${esc(sv.label)}に登録しています（<a href="${esc(osm.nodeUrl(b.pub.id))}" target="_blank" rel="noopener">見る</a>）。情報や位置を直したら、下のボタンで登録内容も更新できます。</p>
+      ${who}<div class="actions"><button class="btn" id="btn-pub-update">登録内容を更新</button></div>${msg}</section>`;
+  }
+  if (b.mine && b.shared) {
+    return `<section class="pub"><h3>みんなに知らせました（確認待ち）</h3>
+      <p class="muted">${esc(b.shared.at || '')} に知らせました。みんなの地図に「確認待ち」で出ています（<a href="${esc(notes.noteUrl(b.shared.id))}" target="_blank" rel="noopener">メモを見る</a>）。OpenStreetMap のアカウントを持つ人が確かめると、正式なポストになります。</p>
+      ${official ? `${who}<div class="actions">${official}</div>` : ''}${msg}</section>`;
+  }
+  if (b.mine) {
+    return `<section class="pub"><h3>みんなに知らせる</h3>
+      <p class="muted">アカウントなしで、このポストをみんなの地図に出せます（確認待ちとして表示）。送るのは<b>位置・集荷時刻・ポスト番号</b>だけです。写真・連絡先・電話番号・メモは送りません。送った内容は誰でも見られます。</p>
+      <div class="actions"><button class="btn primary" id="btn-share">みんなに知らせる</button>${official}</div>${who && official ? who : ''}${msg}</section>`;
+  }
+  // みんなから知らされた確認待ちのポスト
+  if (b.pending) {
+    return `<section class="pub"><h3>確認待ちのポスト</h3>
+      <p class="muted">${esc(b.at)} に${b.by ? ` ${esc(b.by)} さんが` : '誰かが'}知らせたポストです。まだ確認されていないので、表示板で確かめてから使ってください。違っていたら「情報を直す」で直せます。</p>
+      ${official ? `<p class="muted">表示板と合っていれば、正式なポストとして登録できます。</p>${who}<div class="actions">${official.replace('正式に登録（OSMアカウント）', '正式に登録')}</div>` : ''}${msg}</section>`;
   }
   // OSM のポストを自分で直したとき（本番のときだけ。練習用サーバーには同じポストが無い）
-  if (!b.mine && osm.SERVER === 'prod' && b.osm?.startsWith('node/') && (r.edited || (info.ref && info.ref !== b.tags.ref))) {
+  if (osm.ready() && osm.SERVER === 'prod' && b.osm?.startsWith('node/') && (r.edited || (info.ref && info.ref !== b.tags.ref))) {
     return `<section class="pub"><h3>直した内容をみんなに公開</h3>
       <p class="muted">直した集荷時刻・ポスト番号を OpenStreetMap に反映すると、全員の地図が正しくなります。</p>
       ${who}<div class="actions"><button class="btn" id="btn-pub-update">OpenStreetMap に反映</button></div>${msg}</section>`;
@@ -512,45 +544,74 @@ function setupPub(r, info) {
     return true;
   };
   const busy = (btn, on) => { btn.disabled = on; btn.textContent = on ? '送っています…' : btn.dataset.label; };
-  const pubBtn = $('#btn-publish');
-  if (pubBtn) {
-    pubBtn.dataset.label = pubBtn.textContent;
-    pubBtn.onclick = async () => {
-      if (needLogin('publish')) return;
-      const tags = pubTags(r, info);
-      if (!confirm(`次の内容を ${osm.server().label} に公開します。誰でも見られるようになります。\n\n${pubSummary(tags)}\n\n写真・連絡先・電話番号・メモは公開しません。`)) return;
-      busy(pubBtn, true);
-      try {
-        const pub = await osm.publishNew(b.lat, b.lon, tags);
+  const hook = (sel, fn) => { const btn = $(sel); if (!btn) return; btn.dataset.label = btn.textContent; btn.onclick = () => fn(btn); };
+
+  // みんなに知らせる（アカウント不要）
+  hook('#btn-share', async (btn) => {
+    const tags = pubTags(r, info);
+    if (!confirm(`次の内容をみんなに知らせます（${osm.server().label}のメモとして送ります）。誰でも見られるようになります。\n\n${pubSummary(tags)}\n\n写真・連絡先・電話番号・メモは送りません。`)) return;
+    busy(btn, true);
+    try {
+      const shared = { ...(await notes.sendNote(b.lat, b.lon, tags)), at: todayText() };
+      const cur = custom.all().find(x => x.id === b.id);
+      if (cur) replaceCustom({ ...cur, shared });
+      setStatus('みんなに知らせました。みんなの地図に「確認待ち」で出ます。');
+      afterChange(b.id);
+    } catch (e) { busy(btn, false); msg(e.message, true); }
+  });
+
+  // 正式に登録（OSM アカウント）：自分で追加したポスト、または確認待ちのポスト
+  hook('#btn-publish', async (btn) => {
+    if (needLogin('publish')) return;
+    const tags = pubTags(r, info);
+    if (!confirm(`次の内容を ${osm.server().label} に正式に登録します。誰でも見られるようになります。\n\n${pubSummary(tags)}\n\n写真・連絡先・電話番号・メモは公開しません。`)) return;
+    busy(btn, true);
+    try {
+      const pub = await osm.publishNew(b.lat, b.lon, tags);
+      const noteId = b.pending ? b.note : b.shared?.id;
+      if (noteId) await notes.closeNote(noteId, `まにあうポストで OpenStreetMap に登録しました（node/${pub.id}）。ありがとうございました。`).catch(() => {});
+      if (b.mine) {
         const cur = custom.all().find(x => x.id === b.id);
         if (cur) replaceCustom({ ...cur, pub });
-        setStatus(`ポストを${osm.server().label}に公開しました。`);
+        setStatus(`ポストを${osm.server().label}に正式に登録しました。`);
         afterChange(b.id);
-      } catch (e) { busy(pubBtn, false); msg(e.message, true); }
-    };
-  }
-  const upBtn = $('#btn-pub-update');
-  if (upBtn) {
-    upBtn.dataset.label = upBtn.textContent;
-    upBtn.onclick = async () => {
-      if (needLogin('update')) return;
-      const t = pubTags(r, info);
-      const set = { collection_times: t.collection_times, ref: t.ref, 'check_date:collection_times': t['check_date:collection_times'] };
-      if (!confirm(`公開中の内容を次のように更新します。\n\n${pubSummary(t)}`)) return;
-      busy(upBtn, true);
-      try {
-        if (b.mine) {
-          const v = await osm.updateNode(b.pub.id, set, { lat: b.lat, lon: b.lon });
-          const cur = custom.all().find(x => x.id === b.id);
-          if (cur) replaceCustom({ ...cur, pub: { ...cur.pub, v } });
-        } else {
-          await osm.updateNode(Number(b.osm.split('/')[1]), set);
+      } else {
+        // 確認待ち → 正式なポストへ。直した情報と写真も引き継ぐ
+        const id = `n${pub.id}`;
+        st.pending.delete(b.id);
+        st.osm.set(id, { id, osm: `node/${pub.id}`, lat: b.lat, lon: b.lon, tags });
+        const o = overrides.get(b.id);
+        if (o) { overrides.set(id, { ...o, ct: undefined }); overrides.remove(b.id); }
+        if (st.photoIds.has(b.id)) {
+          const blob = await photos.get(b.id);
+          if (blob) { await photos.put(id, blob); st.photoIds.add(id); }
+          removePhoto(b.id);
         }
-        busy(upBtn, false);
-        msg('公開中の内容を更新しました。');
-      } catch (e) { busy(upBtn, false); msg(e.message, true); }
-    };
-  }
+        setStatus('確認待ちのポストを正式に登録しました。');
+        afterChange(id);
+      }
+    } catch (e) { busy(btn, false); msg(e.message, true); }
+  });
+
+  // 登録内容を更新
+  hook('#btn-pub-update', async (btn) => {
+    if (needLogin('update')) return;
+    const t = pubTags(r, info);
+    const set = { collection_times: t.collection_times, ref: t.ref, 'check_date:collection_times': t['check_date:collection_times'] };
+    if (!confirm(`登録内容を次のように更新します。\n\n${pubSummary(t)}`)) return;
+    busy(btn, true);
+    try {
+      if (b.mine) {
+        const v = await osm.updateNode(b.pub.id, set, { lat: b.lat, lon: b.lon });
+        const cur = custom.all().find(x => x.id === b.id);
+        if (cur) replaceCustom({ ...cur, pub: { ...cur.pub, v } });
+      } else {
+        await osm.updateNode(Number(b.osm.split('/')[1]), set);
+      }
+      busy(btn, false);
+      msg('登録内容を更新しました。');
+    } catch (e) { busy(btn, false); msg(e.message, true); }
+  });
 }
 
 /** OSM のログイン画面から戻ってきたときの続き */
@@ -559,14 +620,15 @@ async function resumeLogin() {
   if (!res) return;
   setStatus(res.ok ? `OpenStreetMap に ${res.user} さんとしてログインしました。` : res.error, !res.ok);
   const id = res.after?.id;
-  const box = id && allBoxes().find(x => x.id === id);
+  let box = id && allBoxes().find(x => x.id === id);
+  if (id && !box) { await new Promise(ok => setTimeout(ok, 3000)); box = allBoxes().find(x => x.id === id); } // 確認待ちのポストは読み込みを待つ
   if (!box) return;
   showOnMap(box.lat, box.lon);
   const i = st.rows.findIndex(x => x.box.id === id);
   if (i < 0) return;
   showDetail(st.rows[i]);
   const el = $('#pub-msg');
-  if (el && res.ok) el.textContent = `ログインしました。もう一度「${res.after.action === 'publish' ? 'みんなに公開' : '更新'}」を押してください。`;
+  if (el && res.ok) el.textContent = `ログインしました。もう一度「${res.after.action === 'publish' ? '正式に登録' : '登録内容を更新'}」を押してください。`;
 }
 
 function afterChange(id) {
@@ -738,7 +800,13 @@ $('#btn-here').onclick = () => {
 $('#btn-add').onclick = () => setAddMode(true);
 $('#btn-add-cancel').onclick = () => setAddMode(false);
 $('#btn-refresh').onclick = () => load(true);
-$('#btn-about').onclick = () => { renderOsmAbout(); $('#about').showModal(); };
+$('#btn-about').onclick = () => { renderOsmAbout(); renderDataDate(); $('#about').showModal(); };
+async function renderDataDate() {
+  const m = await loadMeta(), el = $('#data-date');
+  const t = m && (m.osm || m.built);
+  el.hidden = !t;
+  if (t) { const d = new Date(t); el.textContent = `ポストのデータ：${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日時点の OpenStreetMap（全国 ${m.count.toLocaleString()} 件）。データは ODbL で提供しています。`; }
+}
 function renderOsmAbout() {
   const el = $('#osm-about');
   if (!osm.ready()) { el.hidden = true; return; }

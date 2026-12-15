@@ -79,8 +79,17 @@
     <li>祝日の時刻が登録されていないポストは「日曜・休日」と同じとみなし、「推測」と表示します。</li>
     <li>日本郵便株式会社とは関係のない個人のアプリです。</li>
   </ul>
+  <p id="data-date" class="muted" hidden></p>
+  <h3>ポストを登録する流れ</h3>
+  <ol class="flow">
+    <li class="f-u"><b>ポストを見つけて写真を撮る</b><span>「＋ 地図にないポストを追加」→「写真で追加」。時刻や番号を入れる</span></li>
+    <li class="f-u"><b>「みんなに知らせる」を押す</b><span>アカウント不要。送るのは位置・集荷時刻・ポスト番号だけ</span></li>
+    <li class="f-p"><b>すぐに「確認待ち」でみんなの地図に出る</b><span>OpenStreetMap のメモとして届きます</span></li>
+    <li class="f-o"><b>アカウントのある人が確かめて、正式に登録</b><span>確認待ちのポストを開いて「正式に登録」</span></li>
+    <li class="f-g"><b>毎日1回、ポストのデータを自動で作り直す</b><span>翌日までに、正式なポストとして全員の地図に出ます</span></li>
+  </ol>
   <section id="osm-about" hidden>
-    <h3>みんなに公開（OpenStreetMap）</h3>
+    <h3>OpenStreetMap へのログイン</h3>
     <p></p>
     <div class="actions"><button class="btn" id="btn-osm-logout">ログアウト</button></div>
   </section>
@@ -89,7 +98,7 @@
   <div class="actions"><button class="btn primary" id="btn-export">書き出す</button><button class="btn" id="btn-import">読み込む</button></div>
   <p id="backup-msg" class="muted" role="status"></p>
   <input type="file" id="import-input" accept=".json,application/json,text/plain" hidden>
-  <p class="muted">位置情報と写真はこの端末の中でだけ使い、外には送りません。外に送るのは、ポストを探す地図の範囲と、住所を調べるときの位置・所在地、そして「みんなに公開」を押したときのポストの位置・集荷時刻・ポスト番号だけです。</p>
+  <p class="muted">位置情報と写真はこの端末の中でだけ使い、外には送りません。外に送るのは、ポストを探す地図の範囲と、住所を調べるときの位置・所在地、そして「みんなに知らせる」「正式に登録」を押したときのポストの位置・集荷時刻・ポスト番号だけです。</p>
 </dialog>
 
 <script src="vendor/leaflet.js"></script>

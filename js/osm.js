@@ -46,7 +46,7 @@ export async function login(after = null) {
   save('pkce', { verifier, state, server: SERVER, after });
   const q = new URLSearchParams({
     response_type: 'code', client_id: s.clientId, redirect_uri: redirectUri(),
-    scope: 'read_prefs write_api', state, code_challenge: challenge, code_challenge_method: 'S256',
+    scope: 'read_prefs write_api write_notes', state, code_challenge: challenge, code_challenge_method: 'S256',
   });
   location.assign(`${s.web}/oauth2/authorize?${q}`);
 }
