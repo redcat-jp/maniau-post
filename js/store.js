@@ -37,17 +37,20 @@ export const hidden = {
 // Overpass の結果を区画ごとにキャッシュ
 const CELL_TTL = 3 * 24 * 3600 * 1000;
 export const cells = {
-  get: (id) => { const c = read('cell:' + id, null); return c && Date.now() - c.t < CELL_TTL ? c.els : null; },
+  get: (id) => { const c = read('cell2:' + id, null); return c && Date.now() - c.t < CELL_TTL ? c.els : null; },
   set: (id, els) => {
-    if (!write('cell:' + id, { t: Date.now(), els })) {
+    if (!write('cell2:' + id, { t: Date.now(), els })) {
       // 容量が足りなければ古い区画を消してもう一度
       try {
-        const ks = Object.keys(localStorage).filter(k => k.startsWith(P + 'cell:'));
+        const ks = Object.keys(localStorage).filter(k => k.startsWith(P + 'cell2:'));
         ks.map(k => [k, JSON.parse(localStorage.getItem(k)).t]).sort((a, b) => a[1] - b[1])
           .slice(0, Math.ceil(ks.length / 2)).forEach(([k]) => localStorage.removeItem(k));
       } catch { /* 何もしない */ }
-      write('cell:' + id, { t: Date.now(), els });
+      write('cell2:' + id, { t: Date.now(), els });
     }
   },
-  drop: (id) => { try { localStorage.removeItem(P + 'cell:' + id); } catch { /* 何もしない */ } },
+  drop: (id) => { try { localStorage.removeItem(P + 'cell2:' + id); } catch { /* 何もしない */ } },
 };
+
+// 古い形式のキャッシュ（mp:cell:）を片付ける
+try { Object.keys(localStorage).filter(k => k.startsWith(P + 'cell:')).forEach(k => localStorage.removeItem(k)); } catch { /* 何もしない */ }

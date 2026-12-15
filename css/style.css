@@ -148,3 +148,9 @@ a { color: inherit; }
 .leaflet-tooltip { background: var(--ink); color: var(--bg); border: 0; font-weight: 700; box-shadow: none; }
 .leaflet-tooltip-top::before { border-top-color: var(--ink); }
 .map-actions { bottom: 28px; }
+
+/* ポスト番号・住所・連絡先 */
+.info { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 8px 12px; margin: 0 0 16px; }
+.info dt { color: var(--muted); font-size: 14px; padding-top: 1px; }
+.info dd { margin: 0; overflow-wrap: anywhere; }
+.info a { font-weight: 700; color: var(--focus); }

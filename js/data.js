@@ -8,7 +8,9 @@ const ENDPOINTS = [
   'https://overpass.kumi.systems/api/interpreter',
 ];
 const KEEP = ['collection_times', 'name', 'ref', 'operator', 'note', 'description',
-  'check_date', 'check_date:collection_times', 'post_box:type', 'post_box:design', 'post_box:apertures'];
+  'check_date', 'check_date:collection_times', 'post_box:type', 'post_box:design', 'post_box:apertures',
+  'addr:full', 'addr:province', 'addr:city', 'addr:quarter', 'addr:neighbourhood', 'addr:block_number', 'addr:housenumber',
+  'phone', 'contact:phone'];
 
 export const cellId = (lat, lon) => `${Math.floor(lat / CELL_LAT)}_${Math.floor(lon / CELL_LON)}`;
 

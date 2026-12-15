@@ -1,6 +1,7 @@
 import { parseCollectionTimes, nextCollection, weeklySummary, isHoliday, fmt, buildCollectionTimes } from './schedule.js';
 import { cellsFor, loadCells } from './data.js';
 import { settings, overrides, custom, hidden } from './store.js';
+import { reverseAddress } from './geocode.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -106,7 +107,21 @@ function dayLabel(at, now) {
   return `${at.getMonth() + 1}/${at.getDate()}(${WD[at.getDay()]})`;
 }
 const distText = (m) => m < 1000 ? `${Math.round(m / 10) * 10}m` : `${(m / 1000).toFixed(1)}km`;
-const title = (b) => b.tags.name || (b.tags.ref ? `ポスト ${b.tags.ref}` : '郵便ポスト');
+const title = (b) => { const ref = infoOf(b).ref; return b.tags.name || (ref ? `ポスト ${ref}` : '郵便ポスト'); };
+
+// ポスト番号・住所・連絡先。自分で入力したもの → OSM の値 の順に使う
+function infoOf(b) {
+  const o = overrides.get(b.id) || {};
+  const t = b.tags;
+  const osmAddr = t['addr:full'] || [t['addr:province'], t['addr:city'], t['addr:quarter'], t['addr:neighbourhood'], t['addr:block_number'], t['addr:housenumber']].filter(Boolean).join('');
+  return {
+    ref: o.ref || t.ref || '',
+    addr: o.addr || osmAddr || '',
+    office: o.office || '',
+    tel: o.tel || t['contact:phone'] || t.phone || '',
+  };
+}
+const telHref = (s) => 'tel:' + String(s).replace(/[^\d+]/g, '');
 
 function whenText(r, now) {
   if (r.status === 'unknown') return '集荷時刻が未登録 <span class="tag">タップして登録</span>';
@@ -239,9 +254,11 @@ function openDetail(i) {
 
 function showDetail(r) {
   const now = new Date();
+  st.shown = r.box.id;
   const b = r.box;
   const checked = b.tags['check_date:collection_times'] || b.tags.check_date;
   const dest = `${b.lat},${b.lon}`;
+  const info = infoOf(b);
   const big = r.next
     ? `<div class="big"><div class="muted">${r.status === 'later' ? '今日はもう間に合いません。次は' : '歩いて間に合う集荷'}</div><div class="t">${dayLabel(r.next.at, now)} ${hm(r.next.at)}</div>
        <div class="muted">徒歩 約${r.walk}分（${distText(r.d)}）${r.status !== 'later' ? `・余裕 ${Math.max(0, r.margin)}分` : ''}${r.missed ? `・${hm(r.missed)} の集荷には間に合いません` : ''}</div></div>`
@@ -251,14 +268,21 @@ function showDetail(r) {
       <h2>${esc(title(b))}</h2>
       <div class="muted">${esc(b.tags.operator || '')}${b.tags['post_box:apertures'] ? `・投函口 ${esc(b.tags['post_box:apertures'])}つ` : ''}</div>
       ${big}
+      <dl class="info">
+        <dt>ポスト番号</dt><dd>${info.ref ? esc(info.ref) : '<span class="muted">未登録</span>'}</dd>
+        <dt>住所</dt><dd id="addr">${info.addr ? esc(info.addr) : '<span class="muted">調べています…</span>'}</dd>
+        <dt>連絡先</dt><dd>${info.office || info.tel
+          ? `${esc(info.office)}${info.office && info.tel ? '<br>' : ''}${info.tel ? `<a href="${esc(telHref(info.tel))}">${esc(info.tel)}</a>` : ''}`
+          : '<span class="muted">未登録（ポストの表示板に、集荷を担当する郵便局と電話番号が書いてあります）</span>'}</dd>
+      </dl>
       <h3>集荷時刻</h3>
       ${weekTable(r.parsed, now)}
-      <p class="muted">出典：${r.box.mine ? '自分で追加' : r.edited ? '自分で修正（この端末だけ）' : 'OpenStreetMap'}${checked && !r.edited ? `・確認日 ${esc(checked)}` : ''}</p>
+      <p class="muted">時刻の出典：${r.box.mine ? '自分で追加' : r.edited ? '自分で修正（この端末だけ）' : 'OpenStreetMap'}${checked && !r.edited ? `・確認日 ${esc(checked)}` : ''}</p>
       ${r.note ? `<p>メモ：${esc(r.note)}</p>` : ''}
       ${b.tags.note ? `<p class="muted">OSMの注記：${esc(b.tags.note)}</p>` : ''}
       <div class="actions">
         <a class="btn primary" href="https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=walking" target="_blank" rel="noopener">徒歩ルート</a>
-        <button class="btn" id="btn-edit">時刻を直す</button>
+        <button class="btn" id="btn-edit">情報を直す</button>
         <button class="btn" id="btn-gone">${r.box.mine ? '削除する' : 'このポストはもうない'}</button>
       </div>
       <div id="edit-area"></div>
@@ -276,24 +300,46 @@ function showDetail(r) {
   };
   const dlg = $('#detail');
   if (!dlg.open) dlg.showModal();
+  if (!info.addr) fillAddress(b);
+}
+
+async function fillAddress(b) {
+  const el = () => document.getElementById('addr');
+  try {
+    const a = await reverseAddress(b.lat, b.lon);
+    if (st.shown !== b.id || !el()) return;
+    el().innerHTML = a ? `${esc(a.text)}${a.postcode ? `<br><span class="muted">〒${esc(a.postcode)}・位置から推定</span>` : '<br><span class="muted">位置から推定</span>'}` : '<span class="muted">わかりませんでした</span>';
+  } catch {
+    if (st.shown === b.id && el()) el().innerHTML = '<span class="muted">住所を調べられませんでした</span>';
+  }
 }
 
 function splitTimes(arr) { return (arr || []).map(fmt).join(', '); }
+const extra = (fd) => ({ note: fd.note, ref: fd.ref?.trim(), addr: fd.addr?.trim(), office: fd.office?.trim(), tel: fd.tel?.trim() });
+function splitWeek(parsed) {
+  const w = weeklySummary(parsed);
+  return w ? { weekday: splitTimes(w.weekday || w.weekdayDetail?.[0]), saturday: splitTimes(w.saturday), sunday: splitTimes(w.sunday) } : {};
+}
 
 function editForm(r, onSave) {
   const w = weeklySummary(r.parsed);
+  const info = infoOf(r.box);
   const area = $('#edit-area');
   area.innerHTML = `
     <form class="form" id="edit-form">
-      <p class="muted">ポストの表示板を見て入力してください。複数あるときは「9:30, 15:00」のように区切ります。集荷がない日は空欄にします。</p>
+      <p class="muted">ポストの表示板を見て入力してください。集荷時刻は、複数あるときは「9:30, 15:00」のように区切ります。集荷がない日は空欄にします。</p>
       <label>平日<input name="weekday" inputmode="numeric" autocomplete="off" value="${esc(w ? splitTimes(w.weekday || w.weekdayDetail?.[0]) : '')}" placeholder="例 10:00, 15:30"></label>
       <label>土曜<input name="saturday" inputmode="numeric" autocomplete="off" value="${esc(w ? splitTimes(w.saturday) : '')}"></label>
       <label>日曜・祝日<input name="sunday" inputmode="numeric" autocomplete="off" value="${esc(w ? splitTimes(w.sunday) : '')}"></label>
       ${r.box.mine || onSave ? `<label>名前（任意）<input name="name" autocomplete="off" value="${esc(r.box.tags.name || '')}" placeholder="例 駅前のポスト"></label>` : ''}
+      <label>ポスト番号<input name="ref" autocomplete="off" value="${esc(info.ref)}" placeholder="表示板の番号"></label>
+      <label>住所<input name="addr" autocomplete="off" value="${esc(info.addr)}" placeholder="空欄なら位置から自動で表示"></label>
+      <label>連絡先（集荷を担当する郵便局）<input name="office" autocomplete="off" value="${esc(info.office)}" placeholder="例 ○○郵便局"></label>
+      <label>電話番号<input name="tel" type="tel" inputmode="tel" autocomplete="off" value="${esc(info.tel)}" placeholder="例 03-1234-5678"></label>
       <label>メモ（任意）<input name="note" autocomplete="off" value="${esc(r.note || '')}"></label>
       <div class="actions">
         <button class="btn primary" type="submit">保存</button>
-        ${r.edited ? '<button class="btn" type="button" id="btn-reset">元に戻す</button>' : ''}
+        ${r.edited ? '<button class="btn" type="button" id="btn-reset">時刻をOSMの値に戻す</button>' : ''}
       </div>
     </form>`;
   const form = $('#edit-form');
@@ -301,19 +347,22 @@ function editForm(r, onSave) {
   form.onsubmit = (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(form));
-    const ct = buildCollectionTimes(fd);
+    const noTimes = ![fd.weekday, fd.saturday, fd.sunday].some(v => v && v.trim());
+    const ct = noTimes ? undefined : buildCollectionTimes(fd); // 時刻が全部空欄なら「未登録」のまま
     if (onSave) { onSave(ct, fd); return; }
     if (r.box.mine) {
       custom.remove(r.box.id);
       custom.add({ ...r.box, mine: undefined, tags: { ...r.box.tags, collection_times: ct, name: fd.name || undefined } });
-      overrides.set(r.box.id, { note: fd.note });
+      overrides.set(r.box.id, extra(fd));
     } else {
-      overrides.set(r.box.id, { ct, note: fd.note });
+      // 時刻を変えていなければ OSM の値をそのまま使い続ける
+      const same = !ct || (r.ct && !r.edited && buildCollectionTimes(splitWeek(r.parsed)) === ct);
+      overrides.set(r.box.id, { ...extra(fd), ct: same ? undefined : ct });
     }
     afterChange(r.box.id);
   };
   const reset = $('#btn-reset');
-  if (reset) reset.onclick = () => { overrides.remove(r.box.id); afterChange(r.box.id); };
+  if (reset) reset.onclick = () => { overrides.set(r.box.id, { ...overrides.get(r.box.id), ct: undefined }); afterChange(r.box.id); };
 }
 
 function afterChange(id) {
@@ -335,8 +384,8 @@ map.on('click', (e) => {
   const r = { box: { ...box, mine: true }, d: st.origin ? distM(st.origin, box) : 0, walk: 0, parsed: null, note: '' };
   $('#detail-body').innerHTML = `<h2>ポストを追加</h2><div id="edit-area"></div>`;
   editForm(r, (ct, fd) => {
-    custom.add({ ...box, tags: { collection_times: ct, ...(fd.name ? { name: fd.name } : {}) } });
-    if (fd.note) overrides.set(box.id, { note: fd.note });
+    custom.add({ ...box, tags: { ...(ct ? { collection_times: ct } : {}), ...(fd.name ? { name: fd.name } : {}) } });
+    overrides.set(box.id, extra(fd));
     $('#detail').close();
     render();
   });
