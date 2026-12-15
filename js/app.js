@@ -4,7 +4,7 @@ import { settings, overrides, custom, hidden } from './store.js';
 import { reverseAddress, searchAddress } from './geocode.js';
 import { photos, shrink, gpsOf } from './photos.js';
 import { makeBackup, mergeBackup } from './backup.js';
-import { parsePlate, PROMPT } from './plate.js';
+import { parsePlate } from './plate.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -358,13 +358,8 @@ function editForm(r, onSave) {
     <form class="form plate" id="edit-form">
       <div id="form-photo" class="photo-slot"></div>
       <details class="paste" id="paste-box">
-        <summary>写真の文字から自動で入力（無料）</summary>
-        <p class="muted"><b>方法1</b>　下の「AIアプリで読み取る」を押し、Claude や ChatGPT のアプリを選んで送ります（頼み文も一緒に送られます。入っていなければ貼り付けてください）。返ってきた答えをコピーして、下の欄に貼り付けます。</p>
-        <p class="muted"><b>方法2</b>　写真の文字を長押ししてコピーし（iPhone の「テキスト認識表示」、Android の「Google レンズ」など）、下の欄に貼り付けます。</p>
-        <div class="actions">
-          <button type="button" class="btn" id="btn-ask-ai">AIアプリで読み取る</button>
-          <button type="button" class="btn" id="btn-copy-prompt">頼み文だけコピー</button>
-        </div>
+        <summary>写真の文字を貼り付けて入力</summary>
+        <p class="muted">写真の文字を長押ししてコピーし（iPhone の「テキスト認識表示」、Android の「Google レンズ」など）、下の欄に貼り付けると、時刻や番号を各欄に振り分けます。</p>
         <textarea id="paste-text" rows="5" placeholder="ここに貼り付け"></textarea>
         <div class="actions"><button type="button" class="btn primary" id="btn-paste-apply">入力欄に入れる</button></div>
         <p id="paste-msg" class="muted" role="status"></p>
@@ -397,7 +392,7 @@ function editForm(r, onSave) {
   const form = $('#edit-form');
   fillPhoto(r.box.id, '#form-photo', false);
   if (!onSave) form.scrollIntoView({ block: 'start' });
-  setupPaste(form, rows, r.box.id);
+  setupPaste(form, rows);
   form.onsubmit = (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(form));
@@ -446,28 +441,9 @@ function editForm(r, onSave) {
   if (reset) reset.onclick = () => { overrides.set(r.box.id, { ...overrides.get(r.box.id), ct: undefined }); afterChange(r.box.id); };
 }
 
-// ---------- 写真の文字から自動で入力 ----------
-function copyText(text) {
-  if (navigator.clipboard?.writeText) return Promise.race([navigator.clipboard.writeText(text).then(() => true, () => false), new Promise(r => setTimeout(() => r(false), 1500))]);
-  return Promise.resolve(false);
-}
-function setupPaste(form, rows, id) {
+// ---------- 写真の文字を貼り付けて入力 ----------
+function setupPaste(form, rows) {
   const msg = (t) => { $('#paste-msg').textContent = t; };
-  let photo = null; // 共有はタップの直後に呼ぶ必要があるので、写真は先に読んでおく
-  if (st.photoIds.has(id)) photos.get(id).then(b => { photo = b; });
-  $('#btn-copy-prompt').onclick = async () => {
-    if (await copyText(PROMPT)) msg('頼み文をコピーしました。AIアプリに写真と一緒に貼り付けて送ってください。');
-    else { $('#paste-text').value = PROMPT; $('#paste-text').select(); msg('下の欄の頼み文を選んでコピーしてください。'); }
-  };
-  $('#btn-ask-ai').onclick = () => {
-    copyText(PROMPT);
-    const file = photo && new File([photo], 'post.jpg', { type: 'image/jpeg' });
-    if (!file) { msg('このポストには写真がありません。頼み文をコピーしたので、AIアプリで表示板の写真と一緒に送ってください。'); return; }
-    if (!navigator.canShare?.({ files: [file] })) { msg('この端末では写真を直接送れません。頼み文をコピーしたので、AIアプリで写真と一緒に送ってください。'); return; }
-    navigator.share({ files: [file], text: PROMPT })
-      .then(() => msg('答えが返ってきたら、コピーして下の欄に貼り付けてください。'))
-      .catch(e => { if (e.name !== 'AbortError') msg('送れませんでした：' + e.message); });
-  };
   $('#btn-paste-apply').onclick = () => {
     const p = parsePlate($('#paste-text').value);
     const got = [];
