@@ -1,6 +1,6 @@
 // アプリ本体をキャッシュして、電波が弱くても開けるようにする。
 // ファイルを変えたら VERSION を上げる。
-const VERSION = 'v3';
+const VERSION = 'v5';
 const SHELL = [
   './', 'index.html', 'css/style.css', 'js/app.js', 'js/schedule.js', 'js/data.js', 'js/store.js', 'js/geocode.js',
   'vendor/leaflet.js', 'vendor/leaflet.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',

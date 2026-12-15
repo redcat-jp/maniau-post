@@ -154,3 +154,18 @@ a { color: inherit; }
 .info dt { color: var(--muted); font-size: 14px; padding-top: 1px; }
 .info dd { margin: 0; overflow-wrap: anywhere; }
 .info a { font-weight: 700; color: var(--focus); }
+
+/* 表示板と同じ並びの入力欄 */
+.add-hint { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.add-btns { display: flex; gap: 8px; }
+.add-btns .pill { min-height: 40px; box-shadow: none; }
+.add-btns .pill:not(.strong) { background: transparent; color: inherit; border-color: currentColor; }
+.plate fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 0; display: grid; gap: 10px; }
+.plate legend { font-weight: 800; padding: 0 6px; }
+.times { display: grid; grid-template-columns: 1.4em repeat(3, minmax(0, 1fr)); gap: 6px; align-items: center; }
+.times .th { font-size: 13px; font-weight: 700; color: var(--muted); text-align: center; }
+.times .rn { font-size: 13px; color: var(--muted); text-align: center; }
+.times input { width: 100%; min-height: 44px; font-size: 16px; padding: 4px 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); text-align: center; }
+[hidden] { display: none !important; }
+#edit-form { scroll-margin-top: 56px; }
+.add-hint { right: 60px; }
