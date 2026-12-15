@@ -19,6 +19,7 @@ export const overrides = {
   get: (id) => read('ovr', {})[id] || null,
   set: (id, v) => { const o = read('ovr', {}); o[id] = { ...v, t: Date.now() }; write('ovr', o); },
   remove: (id) => { const o = read('ovr', {}); delete o[id]; write('ovr', o); },
+  replaceAll: (o) => write('ovr', o),
 };
 
 // 自分で追加したポスト: [{ id, lat, lon, tags }]
@@ -26,12 +27,14 @@ export const custom = {
   all: () => read('custom', []),
   add: (box) => { const a = read('custom', []); a.push(box); write('custom', a); },
   remove: (id) => write('custom', read('custom', []).filter(b => b.id !== id)),
+  replaceAll: (a) => write('custom', a),
 };
 
 // 「もうない」と報告したポスト
 export const hidden = {
   all: () => new Set(read('hidden', [])),
   toggle: (id) => { const s = hidden.all(); s.has(id) ? s.delete(id) : s.add(id); write('hidden', [...s]); },
+  replaceAll: (a) => write('hidden', a),
 };
 
 // Overpass の結果を区画ごとにキャッシュ

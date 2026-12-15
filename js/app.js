@@ -3,6 +3,7 @@ import { cellsFor, loadCells } from './data.js';
 import { settings, overrides, custom, hidden } from './store.js';
 import { reverseAddress, searchAddress } from './geocode.js';
 import { photos, shrink, gpsOf } from './photos.js';
+import { makeBackup, mergeBackup } from './backup.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -601,6 +602,43 @@ $('#btn-add').onclick = () => setAddMode(true);
 $('#btn-add-cancel').onclick = () => setAddMode(false);
 $('#btn-refresh').onclick = () => load(true);
 $('#btn-about').onclick = () => $('#about').showModal();
+
+// ---------- 別のスマホにデータを移す ----------
+const toDataURL = (blob) => new Promise((ok, ng) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ng(r.error); r.readAsDataURL(blob); });
+const backupMsg = (t) => { $('#backup-msg').textContent = t; };
+$('#btn-export').onclick = async () => {
+  try {
+    const pics = {};
+    for (const id of await photos.ids()) { const b = await photos.get(id); if (b) pics[id] = await toDataURL(b); }
+    const data = makeBackup({ custom: custom.all(), ovr: overrides.all(), hidden: [...hidden.all()], photos: pics });
+    const d = new Date(), name = `maniau-post-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}.json`;
+    const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
+    const msg = `ポスト${data.custom.length}件・直した情報${Object.keys(data.ovr).length}件・写真${Object.keys(pics).length}枚`;
+    if (navigator.canShare?.({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: 'まにあうポスト バックアップ' }); backupMsg(`${msg}を書き出しました。`); }
+      catch (e) { if (e.name !== 'AbortError') throw e; }
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    backupMsg(`${msg}を「${name}」に保存しました。`);
+  } catch (e) { backupMsg('書き出せませんでした：' + (e.message || e)); }
+};
+$('#btn-import').onclick = () => $('#import-input').click();
+$('#import-input').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try {
+    const m = mergeBackup({ custom: custom.all(), ovr: overrides.all(), hidden: [...hidden.all()] }, await f.text().then(JSON.parse).catch(() => null));
+    for (const [id, url] of Object.entries(m.photos)) { await photos.put(id, await (await fetch(url)).blob()); st.photoIds.add(id); }
+    custom.replaceAll(m.custom); overrides.replaceAll(m.ovr); hidden.replaceAll(m.hidden);
+    backupMsg(`ポスト${m.count.boxes}件・直した情報${m.count.edits}件・写真${m.count.photos}枚を読み込みました。`);
+    render();
+    const last = m.count.boxes && m.custom.at(-1); // 読み込んだポストの1つを地図に出す
+    if (last) setTimeout(() => { $('#about').close(); showOnMap(last.lat, last.lon); }, 1200);
+  } catch (err) { backupMsg('読み込めませんでした：' + (err.message || err)); }
+};
 $('#speed').value = String(st.cfg.speed);
 $('#speed').onchange = (e) => { st.cfg.speed = Number(e.target.value); settings.set({ speed: st.cfg.speed }); render(); };
 $('#only-today').checked = st.cfg.onlyToday;

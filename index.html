@@ -79,6 +79,11 @@
     <li>祝日の時刻が登録されていないポストは「日曜・休日」と同じとみなし、「推測」と表示します。</li>
     <li>日本郵便株式会社とは関係のない個人のアプリです。</li>
   </ul>
+  <h3>別のスマホにデータを移す</h3>
+  <p>自分で追加したポスト・直した情報・写真は、この端末の中だけに保存されています。別のスマホでも見るには、ここで書き出したファイルを LINE・AirDrop・メールなどで送り、別のスマホで「読み込む」を押してください。</p>
+  <div class="actions"><button class="btn primary" id="btn-export">書き出す</button><button class="btn" id="btn-import">読み込む</button></div>
+  <p id="backup-msg" class="muted" role="status"></p>
+  <input type="file" id="import-input" accept=".json,application/json,text/plain" hidden>
   <p class="muted">位置情報と写真はこの端末の中でだけ使い、外には送りません。外に送るのは、ポストを探す地図の範囲と、住所を調べるときの位置・所在地だけです。</p>
 </dialog>
 
