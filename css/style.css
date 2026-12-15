@@ -198,3 +198,10 @@ a { color: inherit; }
 .viewer-img { overflow: auto; height: calc(100% - 60px); display: grid; place-items: center; }
 .viewer-img img { max-width: 100%; max-height: 100%; touch-action: pinch-zoom pan-x pan-y; }
 .viewer-img img.zoom { max-width: none; max-height: none; width: 250%; place-self: start; }
+
+/* 写真の文字から自動で入力 */
+.paste { border: 1px dashed var(--line); border-radius: 12px; padding: 10px 12px; }
+.paste summary { font-weight: 800; cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+.paste[open] summary { margin-bottom: 6px; }
+.paste p { margin: 6px 0; font-size: 14px; }
+.paste textarea { width: 100%; box-sizing: border-box; font-size: 16px; }

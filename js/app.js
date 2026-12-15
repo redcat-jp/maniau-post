@@ -4,6 +4,7 @@ import { settings, overrides, custom, hidden } from './store.js';
 import { reverseAddress, searchAddress } from './geocode.js';
 import { photos, shrink, gpsOf } from './photos.js';
 import { makeBackup, mergeBackup } from './backup.js';
+import { parsePlate, PROMPT } from './plate.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -356,6 +357,18 @@ function editForm(r, onSave) {
   area.innerHTML = `
     <form class="form plate" id="edit-form">
       <div id="form-photo" class="photo-slot"></div>
+      <details class="paste" id="paste-box">
+        <summary>写真の文字から自動で入力（無料）</summary>
+        <p class="muted"><b>方法1</b>　下の「AIアプリで読み取る」を押し、Claude や ChatGPT のアプリを選んで送ります（頼み文も一緒に送られます。入っていなければ貼り付けてください）。返ってきた答えをコピーして、下の欄に貼り付けます。</p>
+        <p class="muted"><b>方法2</b>　写真の文字を長押ししてコピーし（iPhone の「テキスト認識表示」、Android の「Google レンズ」など）、下の欄に貼り付けます。</p>
+        <div class="actions">
+          <button type="button" class="btn" id="btn-ask-ai">AIアプリで読み取る</button>
+          <button type="button" class="btn" id="btn-copy-prompt">頼み文だけコピー</button>
+        </div>
+        <textarea id="paste-text" rows="5" placeholder="ここに貼り付け"></textarea>
+        <div class="actions"><button type="button" class="btn primary" id="btn-paste-apply">入力欄に入れる</button></div>
+        <p id="paste-msg" class="muted" role="status"></p>
+      </details>
       <p class="muted">ポストの表示板と同じ並びです。見ながら入力してください。</p>
       <fieldset>
         <legend>取集時刻</legend>
@@ -384,6 +397,7 @@ function editForm(r, onSave) {
   const form = $('#edit-form');
   fillPhoto(r.box.id, '#form-photo', false);
   if (!onSave) form.scrollIntoView({ block: 'start' });
+  setupPaste(form, rows, r.box.id);
   form.onsubmit = (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(form));
@@ -430,6 +444,47 @@ function editForm(r, onSave) {
   };
   const reset = $('#btn-reset');
   if (reset) reset.onclick = () => { overrides.set(r.box.id, { ...overrides.get(r.box.id), ct: undefined }); afterChange(r.box.id); };
+}
+
+// ---------- 写真の文字から自動で入力 ----------
+function copyText(text) {
+  if (navigator.clipboard?.writeText) return Promise.race([navigator.clipboard.writeText(text).then(() => true, () => false), new Promise(r => setTimeout(() => r(false), 1500))]);
+  return Promise.resolve(false);
+}
+function setupPaste(form, rows, id) {
+  const msg = (t) => { $('#paste-msg').textContent = t; };
+  let photo = null; // 共有はタップの直後に呼ぶ必要があるので、写真は先に読んでおく
+  if (st.photoIds.has(id)) photos.get(id).then(b => { photo = b; });
+  $('#btn-copy-prompt').onclick = async () => {
+    if (await copyText(PROMPT)) msg('頼み文をコピーしました。AIアプリに写真と一緒に貼り付けて送ってください。');
+    else { $('#paste-text').value = PROMPT; $('#paste-text').select(); msg('下の欄の頼み文を選んでコピーしてください。'); }
+  };
+  $('#btn-ask-ai').onclick = () => {
+    copyText(PROMPT);
+    const file = photo && new File([photo], 'post.jpg', { type: 'image/jpeg' });
+    if (!file) { msg('このポストには写真がありません。頼み文をコピーしたので、AIアプリで表示板の写真と一緒に送ってください。'); return; }
+    if (!navigator.canShare?.({ files: [file] })) { msg('この端末では写真を直接送れません。頼み文をコピーしたので、AIアプリで写真と一緒に送ってください。'); return; }
+    navigator.share({ files: [file], text: PROMPT })
+      .then(() => msg('答えが返ってきたら、コピーして下の欄に貼り付けてください。'))
+      .catch(e => { if (e.name !== 'AbortError') msg('送れませんでした：' + e.message); });
+  };
+  $('#btn-paste-apply').onclick = () => {
+    const p = parsePlate($('#paste-text').value);
+    const got = [];
+    if (['w', 's', 'h'].some(k => p[k]?.length)) { // 時刻が1つでも読めたときだけ時刻の欄を書き換える
+      for (const [c, label] of COLS) {
+        if (!p[c]) continue;
+        for (let i = 0; i < rows; i++) form.elements[c + i].value = p[c][i] || '';
+        got.push(label);
+      }
+    }
+    for (const [k, label] of [['office', '連絡先'], ['tel', '電話番号'], ['ref', 'ポスト番号'], ['zip', '郵便番号'], ['addr', '所在地']]) {
+      if (p[k] && form.elements[k]) { form.elements[k].value = p[k]; got.push(label); }
+    }
+    if (!got.length) { msg('読み取れる項目がありませんでした。貼り付けた文字を確かめてください。'); return; }
+    msg(`${got.join('・')}を入れました。表示板と見比べて、合っていれば「保存」を押してください。`);
+    form.querySelector('fieldset').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 }
 
 function afterChange(id) {
