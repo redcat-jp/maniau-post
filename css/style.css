@@ -205,3 +205,7 @@ a { color: inherit; }
 .paste[open] summary { margin-bottom: 6px; }
 .paste p { margin: 6px 0; font-size: 14px; }
 .paste textarea { width: 100%; box-sizing: border-box; font-size: 16px; }
+
+/* みんなに公開 */
+.pub { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 4px; }
+.pub-msg:empty { display: none; }

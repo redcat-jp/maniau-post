@@ -5,6 +5,7 @@ import { reverseAddress, searchAddress } from './geocode.js';
 import { photos, shrink, gpsOf } from './photos.js';
 import { makeBackup, mergeBackup } from './backup.js';
 import { parsePlate } from './plate.js';
+import * as osm from './osm.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -73,7 +74,10 @@ function distM(a, b) {
 
 function allBoxes() {
   const gone = hidden.all();
-  const list = [...st.osm.values(), ...custom.all().map(b => ({ ...b, mine: true }))];
+  const mine = custom.all();
+  // 本番の OSM に公開済みのポストは、自分の登録（写真やメモ付き）の方を出す
+  const pub = new Set(mine.filter(b => b.pub?.server === 'prod').map(b => `${b.pub.type}/${b.pub.id}`));
+  const list = [...[...st.osm.values()].filter(b => !pub.has(b.osm)), ...mine.map(b => ({ ...b, mine: true }))];
   return list.filter(b => !gone.has(b.id));
 }
 
@@ -300,6 +304,7 @@ function showDetail(r) {
         <button class="btn" id="btn-gone">${r.box.mine ? '削除する' : 'このポストはもうない'}</button>
       </div>
       <div id="edit-area"></div>
+      ${pubBlock(r, info)}
       <p class="muted">
         ${r.box.osm ? `<a href="https://www.openstreetmap.org/${esc(r.box.osm)}" target="_blank" rel="noopener">OpenStreetMapで見る・直す</a>　` : ''}
         <a href="https://map.japanpost.jp/p/search/" target="_blank" rel="noopener">日本郵便の検索で確認</a>
@@ -311,6 +316,7 @@ function showDetail(r) {
   if (mv) mv.onclick = () => { $('#detail').close(); map.setView([b.lat, b.lon], Math.max(map.getZoom(), 17)); setMode('move', b.id); };
   $('#btn-photo').onclick = () => pickPhoto({ attach: b.id });
   fillPhoto(b.id, '#photo-slot', true);
+  setupPub(r, info);
   $('#btn-gone').onclick = () => {
     if (r.box.mine) { custom.remove(b.id); removePhoto(b.id); } else hidden.toggle(b.id);
     $('#detail').close();
@@ -461,6 +467,106 @@ function setupPaste(form, rows) {
     msg(`${got.join('・')}を入れました。表示板と見比べて、合っていれば「保存」を押してください。`);
     form.querySelector('fieldset').scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
+}
+
+// ---------- みんなに公開（OpenStreetMap） ----------
+const pubTags = (r, info) => osm.buildTags({ ct: r.ct, ref: info.ref, checked: info.checked });
+const pubSummary = (t) => [
+  '・位置',
+  `・集荷時刻：${t.collection_times || '（なし）'}`,
+  `・ポスト番号：${t.ref || '（なし）'}`,
+].join('\n');
+
+function pubBlock(r, info) {
+  if (!osm.ready()) return '';
+  const b = r.box, sv = osm.server(), me = osm.session();
+  const who = me ? `<p class="muted">ログイン中：${esc(me.user)}（${esc(sv.label)}）</p>`
+    : `<p class="muted">公開には OpenStreetMap のアカウント（無料）が必要です。お持ちでなければ <a href="${esc(osm.signupUrl())}" target="_blank" rel="noopener">アカウントを作る</a>。</p>`;
+  const msg = '<p id="pub-msg" class="pub-msg" role="status"></p>';
+  if (b.mine && !b.pub) {
+    return `<section class="pub"><h3>みんなに公開</h3>
+      <p class="muted">${esc(sv.label)}に登録すると、このアプリを使う全員の地図に出ます。公開するのは<b>位置・集荷時刻・ポスト番号</b>だけです。写真・連絡先・電話番号・メモは公開しません。</p>
+      ${who}<div class="actions"><button class="btn primary" id="btn-publish">みんなに公開</button></div>${msg}</section>`;
+  }
+  if (b.mine && b.pub) {
+    if (b.pub.server !== osm.SERVER) return `<section class="pub"><p class="muted">${esc(osm.SERVERS[b.pub.server]?.label || b.pub.server)}に公開済みです。</p></section>`;
+    return `<section class="pub"><h3>公開済み</h3>
+      <p class="muted">${esc(sv.label)}に公開しています（<a href="${esc(osm.nodeUrl(b.pub.id))}" target="_blank" rel="noopener">見る</a>）。情報や位置を直したら、下のボタンで公開中の内容も更新できます。</p>
+      ${who}<div class="actions"><button class="btn" id="btn-pub-update">公開中の情報を更新</button></div>${msg}</section>`;
+  }
+  // OSM のポストを自分で直したとき（本番のときだけ。練習用サーバーには同じポストが無い）
+  if (!b.mine && osm.SERVER === 'prod' && b.osm?.startsWith('node/') && (r.edited || (info.ref && info.ref !== b.tags.ref))) {
+    return `<section class="pub"><h3>直した内容をみんなに公開</h3>
+      <p class="muted">直した集荷時刻・ポスト番号を OpenStreetMap に反映すると、全員の地図が正しくなります。</p>
+      ${who}<div class="actions"><button class="btn" id="btn-pub-update">OpenStreetMap に反映</button></div>${msg}</section>`;
+  }
+  return '';
+}
+
+function setupPub(r, info) {
+  const b = r.box;
+  const msg = (t, err = false) => { const el = $('#pub-msg'); if (el) { el.textContent = t; el.classList.toggle('geo-err', err); } };
+  const needLogin = (action) => {
+    if (osm.session()) return false;
+    if (confirm(`OpenStreetMap（${osm.server().label}）のログイン画面に移ります。ログインすると、このポストの画面に戻ります。`)) osm.login({ action, id: b.id });
+    return true;
+  };
+  const busy = (btn, on) => { btn.disabled = on; btn.textContent = on ? '送っています…' : btn.dataset.label; };
+  const pubBtn = $('#btn-publish');
+  if (pubBtn) {
+    pubBtn.dataset.label = pubBtn.textContent;
+    pubBtn.onclick = async () => {
+      if (needLogin('publish')) return;
+      const tags = pubTags(r, info);
+      if (!confirm(`次の内容を ${osm.server().label} に公開します。誰でも見られるようになります。\n\n${pubSummary(tags)}\n\n写真・連絡先・電話番号・メモは公開しません。`)) return;
+      busy(pubBtn, true);
+      try {
+        const pub = await osm.publishNew(b.lat, b.lon, tags);
+        const cur = custom.all().find(x => x.id === b.id);
+        if (cur) replaceCustom({ ...cur, pub });
+        setStatus(`ポストを${osm.server().label}に公開しました。`);
+        afterChange(b.id);
+      } catch (e) { busy(pubBtn, false); msg(e.message, true); }
+    };
+  }
+  const upBtn = $('#btn-pub-update');
+  if (upBtn) {
+    upBtn.dataset.label = upBtn.textContent;
+    upBtn.onclick = async () => {
+      if (needLogin('update')) return;
+      const t = pubTags(r, info);
+      const set = { collection_times: t.collection_times, ref: t.ref, 'check_date:collection_times': t['check_date:collection_times'] };
+      if (!confirm(`公開中の内容を次のように更新します。\n\n${pubSummary(t)}`)) return;
+      busy(upBtn, true);
+      try {
+        if (b.mine) {
+          const v = await osm.updateNode(b.pub.id, set, { lat: b.lat, lon: b.lon });
+          const cur = custom.all().find(x => x.id === b.id);
+          if (cur) replaceCustom({ ...cur, pub: { ...cur.pub, v } });
+        } else {
+          await osm.updateNode(Number(b.osm.split('/')[1]), set);
+        }
+        busy(upBtn, false);
+        msg('公開中の内容を更新しました。');
+      } catch (e) { busy(upBtn, false); msg(e.message, true); }
+    };
+  }
+}
+
+/** OSM のログイン画面から戻ってきたときの続き */
+async function resumeLogin() {
+  const res = await osm.finishLogin();
+  if (!res) return;
+  setStatus(res.ok ? `OpenStreetMap に ${res.user} さんとしてログインしました。` : res.error, !res.ok);
+  const id = res.after?.id;
+  const box = id && allBoxes().find(x => x.id === id);
+  if (!box) return;
+  showOnMap(box.lat, box.lon);
+  const i = st.rows.findIndex(x => x.box.id === id);
+  if (i < 0) return;
+  showDetail(st.rows[i]);
+  const el = $('#pub-msg');
+  if (el && res.ok) el.textContent = `ログインしました。もう一度「${res.after.action === 'publish' ? 'みんなに公開' : '更新'}」を押してください。`;
 }
 
 function afterChange(id) {
@@ -632,7 +738,19 @@ $('#btn-here').onclick = () => {
 $('#btn-add').onclick = () => setAddMode(true);
 $('#btn-add-cancel').onclick = () => setAddMode(false);
 $('#btn-refresh').onclick = () => load(true);
-$('#btn-about').onclick = () => $('#about').showModal();
+$('#btn-about').onclick = () => { renderOsmAbout(); $('#about').showModal(); };
+function renderOsmAbout() {
+  const el = $('#osm-about');
+  if (!osm.ready()) { el.hidden = true; return; }
+  el.hidden = false;
+  const me = osm.session(), sv = osm.server();
+  el.querySelector('p').innerHTML = me
+    ? `${esc(sv.label)}に <b>${esc(me.user)}</b> さんとしてログインしています。`
+    : `${esc(sv.label)}にはログインしていません。ポストの画面の「みんなに公開」から、ログインできます。`;
+  const out = el.querySelector('#btn-osm-logout');
+  out.hidden = !me;
+  out.onclick = () => { osm.logout(); renderOsmAbout(); };
+}
 
 // ---------- 別のスマホにデータを移す ----------
 const toDataURL = (blob) => new Promise((ok, ng) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ng(r.error); r.readAsDataURL(blob); });
@@ -698,6 +816,7 @@ setOrigin({ lat: startView.lat, lon: startView.lon }, false);
 $('#clock').textContent = hm(new Date());
 photos.ids().then(ids => { st.photoIds = ids; render(); });
 load();
+resumeLogin();
 locate();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
