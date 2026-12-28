@@ -283,6 +283,11 @@ function openDetail(i) {
   showDetail(r);
 }
 
+// 日本郵便「郵便局・ATM・ポストをさがす」の地図を、このポストの位置で開く（公式ページへのリンクのみ。データは取りに行かない）
+function jpMapUrl(b) {
+  return `https://map.japanpost.jp/p/search/nmap.htm?lat=${b.lat.toFixed(6)}&lon=${b.lon.toFixed(6)}`;
+}
+
 function showDetail(r) {
   const now = new Date();
   st.shown = r.box.id;
@@ -312,6 +317,8 @@ function showDetail(r) {
       <h3>集荷時刻</h3>
       ${weekTable(r.parsed, now)}
       ${r.parsed ? '<p class="muted">表示板の時刻は「ごろ」の目安です。余裕を持って投函してください。</p>' : ''}
+      <div class="actions"><a class="btn" href="${esc(jpMapUrl(b))}" target="_blank" rel="noopener">日本郵便の地図で集荷時刻を見る</a></div>
+      <p class="muted">日本郵便の公式地図がこのポストの周りで開きます。見た時刻は「情報を直す」で入れると、この端末に保存されます。</p>
       <p class="muted">時刻の出典：${r.box.mine ? '自分で登録' : r.edited ? '自分で修正（この端末だけ）' : r.box.pending ? 'みんなからの知らせ（確認待ち）' : 'OpenStreetMap'}${info.checked ? `・表示板で確認 ${esc(info.checked)}` : checked && !r.edited ? `・確認日 ${esc(checked)}` : ''}</p>
       ${r.note ? `<p>メモ：${esc(r.note)}</p>` : ''}
       ${b.tags.note ? `<p class="muted">OSMの注記：${esc(b.tags.note)}</p>` : ''}
@@ -327,7 +334,6 @@ function showDetail(r) {
       <p class="muted">
         ${r.box.osm ? `<a href="https://www.openstreetmap.org/${esc(r.box.osm)}" target="_blank" rel="noopener">OpenStreetMapで見る・直す</a>　` : ''}
         ${r.box.pending ? `<a href="${esc(notes.noteUrl(r.box.note))}" target="_blank" rel="noopener">OpenStreetMapのメモを見る</a>　` : ''}
-        <a href="https://map.japanpost.jp/p/search/" target="_blank" rel="noopener">日本郵便の検索で確認</a>
       </p>
       ${r.ct ? `<details><summary class="muted">登録されている書式</summary><p class="raw">${esc(r.ct)}</p></details>` : ''}
     </div>`;
